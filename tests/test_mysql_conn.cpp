@@ -77,6 +77,10 @@ void CheckInvalidTemplates(MysqlConn& conn) {
     reject("SELECT ??");
     reject("SET @wrong_method = ?");
     CHECK(conn.Execute("SELECT ?", {1}) == -1 && conn.LastErrno() == 0);
+    CHECK(conn.Execute("START TRANSACTION") == -1 && conn.LastErrno() == 0);
+    CHECK(conn.Execute("BEGIN") == -1 && conn.LastErrno() == 0);
+    CHECK(conn.Execute("COMMIT") == -1 && conn.LastErrno() == 0);
+    CHECK(conn.Execute("ROLLBACK") == -1 && conn.LastErrno() == 0);
     CHECK(conn.Execute("SET NAMES latin1") == -1 && conn.LastErrno() == 0);
     CHECK(conn.Execute("SET @@session.character_set_client = ?", {"latin1"}) == -1);
     CHECK(conn.Execute("SET @test_quote = ?", {"before"}) == 0);

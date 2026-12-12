@@ -49,14 +49,25 @@ function change_before_release()
     assert(save.update(records.world, {score = 33}))
 end
 
-function check_release(name)
+function check_release(expected_pending)
     assert(G.State.players[uid] == owner and not owner.conn_id)
-    assert(not save.update(records[name], {score = 44}))
+    local pending = 0
+    for _, record in ipairs({records.a, records.b}) do
+        assert(not save.update(record, {score = 44}))
+        assert(not record.timer)
+        if record.dirty then
+            assert(record.saving and record.saving.values.score == record.row.score)
+            pending = pending + 1
+        else
+            assert(not record.saving and not record.group.records[record])
+        end
+    end
+    assert(pending == expected_pending)
     assert(records.world.dirty and not records.world.saving)
-    assert(save.flush(records[name]))
 end
 
 function check_shutdown()
+    assert(not G.State.players[uid])
     assert(not records.world.dirty)
     assert(not next(G.State.autosave.dirty))
     assert(not save.update(records.world, {score = 99}))

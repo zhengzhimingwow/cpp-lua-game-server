@@ -43,6 +43,15 @@ void Drain(DBProxy& db) {
     }
 }
 
+void DispatchOne(DBProxy& db) {
+    CHECK(db.Pending() > 0);
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!db.Poll(1)) {
+        CHECK(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(1ms);
+    }
+}
+
 void Run(lua_State* state, const char* code) {
     if (luaL_dostring(state, code) != LUA_OK) {
         std::fprintf(stderr, "Lua test failed: %s\n", lua_tostring(state, -1));
@@ -154,21 +163,59 @@ void TestRanges(DBProxy& db, const DBProxyConfig& config, MysqlConn& control) {
     }
 }
 
-void TestCreateRollback(DBProxy& db, MysqlConn& control) {
-    // 第二条 INSERT 失败，第一条必须回滚。已有余额不能覆盖。
+void TestCreateAutocommit(DBProxy& db, MysqlConn& control) {
     constexpr auto uid = kBase + 7;
-    CHECK(control.Execute("INSERT INTO d_user_wallet (user_id, gold) VALUES (?, ?)", {uid, 77}) == 1);
-    generated::DUser base{.user_id = uid, .server_id = kSid, .account = "rollback", .name = "test"};
+    generated::DUser base{.user_id = uid, .server_id = kSid, .account = "autocommit", .name = "test", .species_id = 3};
     generated::DUserWallet wallet{.user_id = uid};
-    bool failed = false;
-    CHECK(CreatePlayer(db, base, wallet, [&](DBResult r) {
-        failed = !r.ok && r.error_code == 1062;
-    }) == SubmitStatus::kAccepted);
-    Drain(db);
+    generated::DUserFighter fighter{.user_id = uid, .stamina = 100, .base_hp_max = 100, .base_str = 10, .base_agi = 10, .base_spd = 10};
+    std::vector<generated::DUserArsenal> arsenal{{.user_id = uid, .entry_id = 1001, .entry_type = 1, .obtained_at = 1}};
+    auto expect_create = [&](unsigned int expected_error) {
+        int calls = 0;
+        CHECK(CreatePlayer(db, base, wallet, fighter, arsenal, [&](DBResult r) {
+            CHECK(r.ok == (expected_error == 0) && r.error_code == expected_error);
+            CHECK(r.affected_rows == (r.ok ? 4 : -1));
+            ++calls;
+        }) == SubmitStatus::kAccepted);
+        CHECK(db.Pending() == 1);
+        Drain(db);
+        CHECK(calls == 1);
+    };
+    auto transaction_count = [&] {
+        unsigned long long count = 0;
+        CHECK(db.AsyncQuery(uid, "SHOW SESSION STATUS WHERE Variable_name IN (?, ?, ?)",
+            {"Com_begin", "Com_commit", "Com_rollback"}, [&](DBResult r) {
+                CHECK(r.ok && r.data.rows.size() == 3);
+                for (const auto& row : r.data.rows) count += std::stoull(row.at(1));
+            }) == SubmitStatus::kAccepted);
+        Drain(db);
+        return count;
+    };
+    const auto before = transaction_count();
+    // 钱包冲突时，其他连接已能读取基础行，原钱包余额不变。
+    CHECK(control.Execute("INSERT INTO d_user_wallet (user_id, gold) VALUES (?, ?)", {uid, 77}) == 1);
+    expect_create(1062);
     QueryResult result;
-    CHECK(failed && control.Query("SELECT user_id FROM d_user WHERE user_id = ?", {uid}, result));
-    CHECK(result.rows.empty());
+    CHECK(control.Query("SELECT account, gold FROM d_user JOIN d_user_wallet USING(user_id) "
+                        "WHERE user_id = ?", {uid}, result));
+    CHECK(result.rows.size() == 1 && result.rows[0][0] == base.account && result.rows[0][1] == "77");
     CHECK(control.Execute("DELETE FROM d_user_wallet WHERE user_id = ? AND gold = ?", {uid, 77}) == 1);
+
+    // 此时只有基础行。首条 INSERT 冲突时不再执行钱包 INSERT。
+    expect_create(1062);
+    CHECK(control.Query("SELECT user_id FROM d_user_wallet WHERE user_id = ?", {uid}, result));
+    CHECK(result.rows.empty());
+    CHECK(control.Execute("DELETE FROM d_user WHERE user_id = ? AND account = ?", {uid, base.account}) == 1);
+
+    // 成功时无需额外提交，独立连接立即读到两行。
+    expect_create(0);
+    CHECK(control.Query("SELECT gold FROM d_user JOIN d_user_wallet USING(user_id) "
+                        "WHERE user_id = ? AND account = ?", {uid, base.account}, result));
+    CHECK(result.rows.size() == 1 && result.rows[0][0] == "0");
+    CHECK(control.Execute("DELETE FROM d_user_arsenal WHERE user_id = ?", {uid}) == 1);
+    CHECK(control.Execute("DELETE FROM d_user_fighter WHERE user_id = ?", {uid}) == 1);
+    CHECK(control.Execute("DELETE FROM d_user_wallet WHERE user_id = ?", {uid}) == 1);
+    CHECK(control.Execute("DELETE FROM d_user WHERE user_id = ? AND account = ?", {uid, base.account}) == 1);
+    CHECK(transaction_count() == before);
 }
 
 void TestPlayers(DBProxy& db, MysqlConn& control) {
@@ -191,16 +238,15 @@ void TestPlayers(DBProxy& db, MysqlConn& control) {
     Drain(db);
     Run(L, "assert(not resumed_after_close and not G.State.players[uid] and not G.State.loading[uid])");
     engine.OnConnect(1, "test");
-    // DB 回调留在完成队列，先触发协程超时。容量为 1 的分片仍占用，立即重试应返回拒绝。
-    Run(L, "assert(async.run(1, function() local ok, why = player.load(uid, 10); "
-           "assert(not ok and why == 'timeout'); local accepted, reason = player.load(uid); "
-           "assert(not accepted and reason == 'queue_full'); timeout_checked = true end))");
+    // 首次登录超时后立即重试，同一分片的旧回包先到，不能唤醒新等待或释放它的占位。
+    Run(L, "load_user(1, true)");
     CHECK(timers.Tick(game::core::TimeUtil::SteadyMs() + 1000) == 1);
-    Run(L, "assert(timeout_checked and not G.State.loading[uid] and not G.State.sessions[1].loading)");
-    Drain(db);
-    Run(L, "assert(not G.State.players[uid] and async.pending() == 0)");
-    Run(L, "load_user(1)");
+    CHECK(db.Pending() == 2);
+    Run(L, "check_retry_pending(1)");
     CHECK(engine.ReloadModule("common.async"));
+    DispatchOne(db);
+    CHECK(db.Pending() == 1);
+    Run(L, "check_retry_pending(1)");
     Drain(db);
     Run(L, "assert(loaded_conn == 1 and async.pending() == 0); change_progress()");
     CHECK(timers.NextExpireInMs(game::core::TimeUtil::SteadyMs(), 300000) > 179000);
@@ -220,11 +266,11 @@ void TestPlayers(DBProxy& db, MysqlConn& control) {
     };
     CHECK(read_gold() == "11");
 
+    Run(L, "fail_wallet_save()");
     CHECK(db.AsyncQuery(kBase + 1, "SELECT 1", {}, [](DBResult r) { CHECK(r.ok); })
           == SubmitStatus::kAccepted);
-    Run(L, "check_rejected()");
-    Drain(db);
     CHECK(timers.Tick(game::core::TimeUtil::SteadyMs() + 31000) == 1);
+    CHECK(db.Pending() == 2);
     Drain(db);
     CHECK(read_gold() == "22");
     // 在数据库中变更区服，在线对象仍保留旧区服。存盘、回包丢失核对及重登只依赖 UID。
@@ -253,10 +299,9 @@ void TestPlayers(DBProxy& db, MysqlConn& control) {
     check_progress("2", "260", "900");
     CHECK(control.Execute("UPDATE d_user SET level = 6 WHERE user_id = ?", key) == 1);
     Run(L, "save_remaining_fields()");
-    CHECK(db.Pending() == 1);
+    CHECK(db.Pending() == 2);
     Drain(db);
-    CHECK(timers.Tick(game::core::TimeUtil::SteadyMs() + 31000) == 1);
-    Drain(db);
+    Run(L, "local ok, why = player.flush(uid); assert(not ok and why == 'clean')");
     check_progress("6", "250", "27");
     Run(L, "check_uid_snapshot()");
     Drain(db);
@@ -309,6 +354,8 @@ void TestPlayers(DBProxy& db, MysqlConn& control) {
     CHECK(legacy.Prepare(kSid, "user"));
     Drain(db);
     CHECK(HasReason(legacy.Next(kSid, "user").error, "seed_required"));
+    CHECK(control.Execute("DELETE FROM d_user_arsenal WHERE user_id = ?", {kBase + 1}) >= 0);
+    CHECK(control.Execute("DELETE FROM d_user_fighter WHERE user_id = ?", {kBase + 1}) == 1);
     CHECK(control.Execute("DELETE FROM d_user WHERE user_id = ? AND account = ?",
                           {kBase + 1, "test_auto_save"}) == 1);
 }
@@ -322,6 +369,8 @@ void TestDynamicTables(DBProxy& db, MysqlConn& control) {
     CHECK(control.Execute("INSERT INTO d_user (server_id, user_id, account, name) VALUES (?, ?, ?, ?)",
                           {kSid, uid, "test_multiple_tables", "multi"}) == 1);
     CHECK(control.Execute("INSERT INTO d_user_wallet (user_id) VALUES (?)", {uid}) == 1);
+    CHECK(control.Execute("INSERT INTO d_user_fighter (user_id, stamina, base_hp_max, base_str, base_agi, base_spd) "
+                          "VALUES (?, 100, 100, 10, 10, 10)", {uid}) == 1);
     using generated::DTestState;
     TableStore<DTestState> states(db);
     auto changed = [](DBResult r) { CHECK(r.ok && r.affected_rows == 1); };
@@ -391,22 +440,29 @@ void TestDynamicTables(DBProxy& db, MysqlConn& control) {
     check_scores("8", "2", "3");
     Run(L, "assert(PlayerWallet.update(uid, {gold=50})); assert(player.flush(uid)); change_before_release()");
     engine.OnClose(1, "test");
-    Drain(db);
+    CHECK(db.Pending() == 3);
+    Run(L, "check_release(2)");
+    // 钱包和两条附属记录都已入队。只派发前两个回包，最后一条确认前仍禁止重登。
+    DispatchOne(db);
+    DispatchOne(db);
+    CHECK(db.Pending() == 1);
     engine.OnConnect(2, "test");
     Run(L, "assert(async.run(2, function() local ok, why = player.load(uid); "
-           "assert(not ok and why == 'player_busy') end)); check_release('a')");
-    Drain(db);
-    check_scores("11", "2", "3");
-    Run(L, "check_release('b')");
+           "assert(not ok and why == 'player_busy') end)); check_release(1)");
     Drain(db);
     check_scores("11", "22", "3");
     Run(L, "assert(not G.State.players[uid]); assert(async.run(2, function() assert(player.load(uid)) end))");
     Drain(db);
-    Run(L, "assert(PlayerWallet.get(uid,'gold') == 50); assert(PlayerWallet.update(uid, {gold=60}))");
+    // 先提交旧余额再修改。停服首轮同时处理在途钱包和独立区服记录，下一轮补交最新余额。
+    Run(L, "assert(PlayerWallet.get(uid,'gold') == 50); assert(PlayerWallet.update(uid, {gold=55})); "
+           "assert(player.flush(uid)); assert(PlayerWallet.update(uid, {gold=60}))");
+    CHECK(db.Pending() == 1);
     CHECK(engine.OnShutdown());
     engine.OnClose(2, "shutdown");
-    CHECK(engine.FlushRecords() == 2 && db.Pending() == 1);
+    CHECK(engine.FlushRecords() == 2 && db.Pending() == 2);
     Drain(db);
+    CHECK(control.Query("SELECT gold FROM d_user_wallet WHERE user_id = ?", {uid}, result));
+    CHECK(result.rows.at(0).at(0) == "55");
     CHECK(engine.FlushRecords() == 1 && db.Pending() == 1);
     Drain(db);
     CHECK(engine.FlushRecords() == 0);
@@ -417,6 +473,8 @@ void TestDynamicTables(DBProxy& db, MysqlConn& control) {
     engine.Shutdown();
     CHECK(control.Execute("DELETE FROM d_test_state WHERE entity_id = ? AND server_id IN (?, ?)",
                           {uid, kSid, kSid + 1}) == 3);
+    CHECK(control.Execute("DELETE FROM d_user_arsenal WHERE user_id = ?", {uid}) >= 0);
+    CHECK(control.Execute("DELETE FROM d_user_fighter WHERE user_id = ?", {uid}) == 1);
     CHECK(control.Execute("DELETE FROM d_user_wallet WHERE user_id = ?", {uid}) == 1);
     CHECK(control.Execute("DELETE FROM d_user WHERE user_id = ? AND account = ?",
                           {uid, "test_multiple_tables"}) == 1);
@@ -434,7 +492,6 @@ int main(int argc, char** argv) {
     cfg.mysql.database = "game_svr_db";
     cfg.mysql.password = "game_svr_dev_pwd";
     cfg.worker_count = 1;
-    cfg.queue_capacity = 1;
     const char* socket = std::getenv("MYSQL_UNIX_PORT");
     if (socket) cfg.mysql.host = "localhost";
     MysqlConn control(cfg.mysql);
@@ -450,7 +507,7 @@ int main(int argc, char** argv) {
     DBProxy db;
     CHECK(db.Start(cfg));
     TestRanges(db, cfg, control);
-    TestCreateRollback(db, control);
+    TestCreateAutocommit(db, control);
     TestPlayers(db, control);
     if (argc == 2) TestDynamicTables(db, control);
     db.Stop();

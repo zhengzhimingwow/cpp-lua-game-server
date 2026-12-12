@@ -11,19 +11,19 @@ function create_user()
     assert(cpp.prepare_ids(sid, "user"))
     local row = {server_id = sid, account = "reject"}
     assert(not cpp.db_insert_user(row, error))
-    assert(not cpp.db_insert_user(row, error, {}))
+    assert(not cpp.db_insert_user(row, {}, {}, {}, {}))
     for _, bad in ipairs({{user_id = 7}, {gold = 1}, {unknown = 1}, {level = 1.1}, {level = 2147483648},
                           {name = string.rep("名", 65)}, {["level\0"] = 1}}) do
         bad.server_id, bad.account = sid, "test_auto_save"
-        local ok, reason = cpp.db_insert_user(bad, {}, error)
+        local ok, reason = cpp.db_insert_user(bad, {}, {}, {}, error)
         assert(not ok and reason == "invalid_fields")
     end
     for _, bad in ipairs({{user_id = 7}, {level = 1}, {gold = "0"}}) do
-        local ok, reason = cpp.db_insert_user(row, bad, error)
+        local ok, reason = cpp.db_insert_user(row, bad, {}, {}, error)
         assert(not ok and reason == "invalid_fields")
     end
     assert(async.run(nil, function()
-        local ok, id = player.create(sid, "test_auto_save", "存档'角色")
+        local ok, id = player.create(sid, "test_auto_save", "存档'角色", 3)
         assert(ok and id == sid * 1000000000000 + 1)
         uid = id
         original_base = assert(G.State.player_base[uid])
@@ -41,16 +41,27 @@ function check_offline()
     assert(not PlayerWallet.update(uid, {gold = 99}))
 end
 
-function load_user(conn_id)
+function load_user(conn_id, timeout_first)
     assert(async.run(conn_id, function()
         local ok, why = player.load(uid + 1)
         assert(not ok and why == "not_found")
+        if timeout_first then
+            ok, why = player.load(uid, 10)
+            assert(not ok and why == "timeout")
+            assert(not G.State.loading[uid] and not G.State.sessions[conn_id].loading)
+        end
         local ok, id = player.load(uid)
         assert(ok and id == uid)
         assert(G.State.players[uid].base_record.row == original_base)
         assert(not G.State.loading[uid] and not G.State.sessions[conn_id].loading)
         loaded_conn = conn_id
     end))
+end
+
+function check_retry_pending(conn_id)
+    local sess = assert(G.State.sessions[conn_id])
+    assert(G.State.loading[uid] == sess and sess.loading == uid)
+    assert(not loaded_conn and not G.State.players[uid] and async.pending() == 1)
 end
 
 function change_progress()
@@ -108,11 +119,21 @@ function change_during_save()
     assert(p.saving.values.gold == 11 and p.version > p.saving.version)
 end
 
-function check_rejected()
+-- 模拟一次写入锁等待超时，随后由退避定时器触发真实写入。
+function fail_wallet_save()
     local p = G.State.players[uid].wallet_record
     assert(p.dirty and not p.saving and p.timer)
-    local queued, reason = player.flush(uid)
-    assert(not queued and reason == "queue_full" and p.dirty and p.timer and p.dirty_fields.gold)
+    local save, done = cpp.db_save_record
+    cpp.db_save_record = function(name, key, snapshot, callback)
+        assert(name == "d_user_wallet" and key.user_id == uid and snapshot.gold == 22)
+        done = callback
+        return true
+    end
+    assert(player.flush(uid))
+    cpp.db_save_record = save
+    assert(p.saving and not p.timer)
+    done(false, nil, 1205)
+    assert(not p.saving and p.dirty and p.timer and p.dirty_fields.gold and p.failures == 1)
 end
 
 function save_exp_only()
@@ -141,14 +162,12 @@ function save_remaining_fields()
     local w = G.State.players[uid].wallet_record
     assert(not p.dirty_fields.level and p.dirty_fields.exp and not p.dirty_fields.gold)
     assert(w.dirty_fields.gold and not w.dirty_fields.exp)
-    -- 两条记录共享容量为 1 的分片，另一条保留脏标记并定时重试。
+    -- 同一 UID 的两张表一次提交，回包前再次 flush 不得重复入队。
+    assert(player.flush(uid))
+    assert(p.saving.values.exp == 250 and not p.saving.values.level and not p.timer)
+    assert(w.saving.values.gold == 27 and not w.timer)
     local ok, reason = player.flush(uid)
-    assert(not ok and reason == "queue_full")
-    if p.saving then
-        assert(p.saving.values.exp == 250 and not p.saving.values.level and w.timer)
-    else
-        assert(w.saving.values.gold == 27 and p.timer)
-    end
+    assert(not ok and reason == "in_flight")
 end
 
 function check_uid_snapshot()

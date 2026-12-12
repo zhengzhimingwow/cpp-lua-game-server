@@ -1,5 +1,7 @@
 #include "script/lua_engine.h"
+#include "script/lua_protobuf.h"
 
+#include "client/messages.pb.h"
 #include "db/user_store.h"
 #include "idgen/id_allocator.h"
 
@@ -22,6 +24,8 @@ using game::db::SnapshotColumn;
 using game::db::SnapshotTable;
 using game::db::UserStore;
 using game::db::generated::DUser;
+using game::db::generated::DUserArsenal;
+using game::db::generated::DUserFighter;
 using game::db::generated::DUserWallet;
 
 int Reject(lua_State* L, const char* reason) {
@@ -37,7 +41,6 @@ int FinishSubmit(lua_State* L, int ref, game::db::SubmitStatus status) {
         return 1;
     }
     luaL_unref(L, LUA_REGISTRYINDEX, ref);
-    if (status == SubmitStatus::kQueueFull) return Reject(L, "queue_full");
     if (status == SubmitStatus::kInvalidArgument) return Reject(L, "invalid_argument");
     return Reject(L, "not_running");
 }
@@ -268,6 +271,56 @@ bool LuaEngine::PreloadUsers() {
         if (page.data.rows.size() < page_size) break;
     }
     LOG_INFO("[DB] Loaded %zu resident player bases", count);
+
+    // 同步分页预载异步 PvP 防守快照，供离线对手匹配秒级读取。
+    if (PushGlobalFunc("OnDefenseSnapshot")) {
+        lua_pop(L_, 2);
+        constexpr game::db::SqlTemplate kSelectSnapshotPage =
+            "SELECT `user_id`, `server_id`, `name`, `species_id`, `level`, `combat_power`, "
+            "`base_hp_max`, `base_str`, `base_agi`, `base_spd`, `weapon_csv`, `skill_csv`, "
+            "`snapshot_ver`, `updated_at` FROM `d_defense_snapshot` WHERE `user_id` > ? "
+            "ORDER BY `user_id` LIMIT ?";
+        int64_t snap_cursor = 0;
+        size_t snap_count = 0;
+        for (;;) {
+            auto page = query(kSelectSnapshotPage, {snap_cursor, page_size});
+            if (!page.ok) {
+                LOG_WARN("[DB] Skip defense snapshot preload errno=%u", page.error_code);
+                break;
+            }
+            for (const auto& r : page.data.rows) {
+                if (r.size() != 14) return false;
+                auto to_i64 = [](const std::string& s, int64_t& out) {
+                    const auto* end = s.data() + s.size();
+                    const auto [ptr, ec] = std::from_chars(s.data(), end, out);
+                    return ec == std::errc{} && ptr == end;
+                };
+                int64_t uid = 0, sid = 0, sp = 0, lv = 0, power = 0;
+                int64_t hp = 0, str = 0, agi = 0, spd = 0, ver = 0, upd = 0;
+                if (!to_i64(r[0], uid) || !to_i64(r[1], sid) || !to_i64(r[3], sp) || !to_i64(r[4], lv) ||
+                    !to_i64(r[5], power) || !to_i64(r[6], hp) || !to_i64(r[7], str) || !to_i64(r[8], agi) ||
+                    !to_i64(r[9], spd) || !to_i64(r[12], ver) || !to_i64(r[13], upd) || uid <= snap_cursor) {
+                    return false;
+                }
+                if (!PushGlobalFunc("OnDefenseSnapshot")) break;
+                lua_createtable(L_, 0, 14);
+                auto set_i = [&](const char* k, int64_t v) { lua_pushinteger(L_, v); lua_setfield(L_, -2, k); };
+                auto set_s = [&](const char* k, const std::string& v) {
+                    lua_pushlstring(L_, v.data(), v.size()); lua_setfield(L_, -2, k);
+                };
+                set_i("user_id", uid); set_i("server_id", sid); set_s("name", r[2]);
+                set_i("species_id", sp); set_i("level", lv); set_i("combat_power", power);
+                set_i("base_hp_max", hp); set_i("base_str", str); set_i("base_agi", agi); set_i("base_spd", spd);
+                set_s("weapon_csv", r[10]); set_s("skill_csv", r[11]);
+                set_i("snapshot_ver", ver); set_i("updated_at", upd);
+                if (!ProtectedCall(1, 0, "OnDefenseSnapshot")) return false;
+                snap_cursor = uid;
+                ++snap_count;
+            }
+            if (page.data.rows.size() < page_size) break;
+        }
+        LOG_INFO("[DB] Loaded %zu resident defense snapshots", snap_count);
+    }
     return true;
 }
 
@@ -352,26 +405,72 @@ int LuaEngine::L_NextId(lua_State* L) {
     return 1;
 }
 
+bool ReadArsenalList(lua_State* L, int index, std::vector<DUserArsenal>& out) {
+    const auto len = lua_rawlen(L, index);
+    out.clear();
+    out.reserve(len);
+    for (lua_Unsigned i = 1; i <= len; ++i) {
+        lua_rawgeti(L, index, static_cast<lua_Integer>(i));
+        if (!lua_istable(L, -1)) {
+            lua_pop(L, 1);
+            return false;
+        }
+        auto read_int = [&](const char* field, int64_t& dst) -> bool {
+            lua_getfield(L, -1, field);
+            if (!lua_isinteger(L, -1)) {
+                lua_pop(L, 1);
+                return false;
+            }
+            dst = lua_tointeger(L, -1);
+            lua_pop(L, 1);
+            return true;
+        };
+        int64_t entry_id = 0, entry_type = 0, obtained_at = 0;
+        const bool ok = read_int("entry_id", entry_id) && read_int("entry_type", entry_type) &&
+                        read_int("obtained_at", obtained_at);
+        lua_pop(L, 1);
+        if (!ok || entry_id <= 0 || entry_id > std::numeric_limits<int32_t>::max() ||
+            (entry_type != 1 && entry_type != 2) || obtained_at < 0) {
+            return false;
+        }
+        out.push_back(DUserArsenal{0, static_cast<int32_t>(entry_id), static_cast<int32_t>(entry_type), obtained_at});
+    }
+    return true;
+}
+
 int LuaEngine::L_DbInsertUser(lua_State* L) {
     auto* engine = FromLua(L);
     if (!engine || !engine->db_) return Reject(L, "db_disabled");
-    if (lua_gettop(L) != 3 || !lua_istable(L, 1) || !lua_istable(L, 2) || !lua_isfunction(L, 3))
+    if (lua_gettop(L) != 5 || !lua_istable(L, 1) || !lua_istable(L, 2) || !lua_istable(L, 3) ||
+        !lua_istable(L, 4) || !lua_isfunction(L, 5))
         return Reject(L, "invalid_argument");
     DUser row;
     DUserWallet wallet;
-    if (!ReadNewRow(L, 1, row) || !ReadNewRow(L, 2, wallet)) return Reject(L, "invalid_fields");
+    DUserFighter fighter;
+    std::vector<DUserArsenal> arsenal;
+    if (!ReadNewRow(L, 1, row) || !ReadNewRow(L, 2, wallet) || !ReadNewRow(L, 3, fighter) ||
+        !ReadArsenalList(L, 4, arsenal)) {
+        return Reject(L, "invalid_fields");
+    }
     if (row.account.empty() || row.server_id <= 0) return Reject(L, "invalid_argument");
     const auto next = engine->db_->ids.Next(row.server_id, "user");
     if (next.error) return Reject(L, next.error);
 
     row.user_id = next.id;
     wallet.user_id = next.id;
-    lua_pushvalue(L, 3);
+    fighter.user_id = next.id;
+    for (auto& item : arsenal) item.user_id = next.id;
+    lua_pushvalue(L, 5);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    const auto status = game::db::CreatePlayer(engine->db_->proxy, row, wallet,
+    const auto status = game::db::CreatePlayer(engine->db_->proxy, row, wallet, fighter, arsenal,
         [weak = std::weak_ptr(engine->db_), engine, ref, row](game::db::DBResult r) {
             if (weak.expired()) return;
             if (r.ok && !engine->PublishUserBase(row)) r.ok = false;
+            if (!r.ok) {
+                // 失败时可能已有部分记录落库，保留本次分配的 UID 供核对。
+                LOG_WARN("[Player] Create unconfirmed server=%d uid=%lld errno=%u",
+                         row.server_id, static_cast<long long>(row.user_id), r.error_code);
+            }
             auto* state = engine->L_;
             lua_pushcfunction(state, &LuaEngine::TracebackHandler);
             lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
@@ -381,6 +480,96 @@ int LuaEngine::L_DbInsertUser(lua_State* L) {
             else lua_pushnil(state);
             lua_pushinteger(state, r.error_code);
             engine->ProtectedCall(3, 0, "db_insert_user");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbLoadArsenal(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || !lua_isinteger(L, 1) || !lua_isfunction(L, 2))
+        return Reject(L, "invalid_argument");
+    const auto uid = lua_tointeger(L, 1);
+    if (uid <= 0) return Reject(L, "invalid_argument");
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncQuery(uid, game::db::kSelectArsenalSql, {uid},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            if (!r.ok) {
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+                lua_pushinteger(state, r.error_code);
+                engine->ProtectedCall(3, 0, "db_load_arsenal");
+                return;
+            }
+            bool decoded = true;
+            lua_createtable(state, static_cast<int>(r.data.rows.size()), 0);
+            for (size_t i = 0; i < r.data.rows.size(); ++i) {
+                const auto& cols = r.data.rows[i];
+                if (cols.size() != 3) { decoded = false; break; }
+                int64_t vals[3]{};
+                for (size_t c = 0; c < 3; ++c) {
+                    const auto* end = cols[c].data() + cols[c].size();
+                    const auto [ptr, ec] = std::from_chars(cols[c].data(), end, vals[c]);
+                    if (ec != std::errc{} || ptr != end) { decoded = false; break; }
+                }
+                if (!decoded) break;
+                lua_createtable(state, 0, 3);
+                lua_pushinteger(state, vals[0]);
+                lua_setfield(state, -2, "entry_id");
+                lua_pushinteger(state, vals[1]);
+                lua_setfield(state, -2, "entry_type");
+                lua_pushinteger(state, vals[2]);
+                lua_setfield(state, -2, "obtained_at");
+                lua_rawseti(state, -2, static_cast<lua_Integer>(i + 1));
+            }
+            if (!decoded) {
+                lua_pop(state, 1);
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+            } else {
+                lua_pushboolean(state, true);
+                lua_insert(state, -2);
+            }
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_load_arsenal");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbInsertArsenal(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 5 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) ||
+        !lua_isinteger(L, 3) || !lua_isinteger(L, 4) || !lua_isfunction(L, 5))
+        return Reject(L, "invalid_argument");
+    const auto uid = lua_tointeger(L, 1);
+    const auto entry_id = lua_tointeger(L, 2);
+    const auto entry_type = lua_tointeger(L, 3);
+    const auto obtained_at = lua_tointeger(L, 4);
+    if (uid <= 0 || entry_id <= 0 || entry_id > std::numeric_limits<int32_t>::max() ||
+        (entry_type != 1 && entry_type != 2) || obtained_at < 0)
+        return Reject(L, "invalid_argument");
+    lua_pushvalue(L, 5);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        uid, game::db::kInsertArsenalSql, {uid, entry_id, entry_type, obtained_at},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_insert_arsenal");
         });
     return FinishSubmit(L, ref, status);
 }
@@ -403,6 +592,369 @@ void LuaEngine::OnRecordResult(int ref, bool save, const game::db::DBResult& res
     }
     lua_pushinteger(L_, result.error_code);
     ProtectedCall(3, 0, save ? "db_save_record" : "db_load_record");
+}
+
+namespace {
+
+bool ReadTableInt(lua_State* L, int idx, const char* field, int64_t& out) {
+    lua_getfield(L, idx, field);
+    if (!lua_isinteger(L, -1)) { lua_pop(L, 1); return false; }
+    out = lua_tointeger(L, -1);
+    lua_pop(L, 1);
+    return true;
+}
+
+bool ReadTableStr(lua_State* L, int idx, const char* field, std::string& out, size_t max_chars) {
+    lua_getfield(L, idx, field);
+    if (lua_type(L, -1) != LUA_TSTRING) { lua_pop(L, 1); return false; }
+    size_t len = 0;
+    const char* s = lua_tolstring(L, -1, &len);
+    const auto chars = static_cast<size_t>(std::count_if(s, s + len, [](unsigned char b) { return (b & 0xc0) != 0x80; }));
+    if (chars > max_chars) { lua_pop(L, 1); return false; }
+    out.assign(s, len);
+    lua_pop(L, 1);
+    return true;
+}
+
+std::string BytesToHex(std::string_view raw) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.resize(raw.size() * 2);
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const auto b = static_cast<unsigned char>(raw[i]);
+        out[i * 2] = kHex[b >> 4];
+        out[i * 2 + 1] = kHex[b & 0x0f];
+    }
+    return out;
+}
+
+bool HexToBytes(std::string_view hex, std::string& out) {
+    if (hex.size() % 2 != 0) return false;
+    auto nib = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    out.resize(hex.size() / 2);
+    for (size_t i = 0; i < out.size(); ++i) {
+        const int hi = nib(hex[i * 2]);
+        const int lo = nib(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = static_cast<char>((hi << 4) | lo);
+    }
+    return true;
+}
+
+bool ParseI64(const std::string& s, int64_t& out) {
+    const auto* end = s.data() + s.size();
+    const auto [ptr, ec] = std::from_chars(s.data(), end, out);
+    return ec == std::errc{} && ptr == end;
+}
+
+}  // namespace
+
+int LuaEngine::L_DbUpsertDefenseSnapshot(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || !lua_istable(L, 1) || !lua_isfunction(L, 2))
+        return Reject(L, "invalid_argument");
+
+    int64_t uid = 0, sid = 0, sp = 0, lv = 0, power = 0, hp = 0, str = 0, agi = 0, spd = 0, ver = 0, upd = 0;
+    std::string name, wcsv, scsv;
+    if (!ReadTableInt(L, 1, "user_id", uid) || uid <= 0 ||
+        !ReadTableInt(L, 1, "server_id", sid) || sid <= 0 ||
+        !ReadTableStr(L, 1, "name", name, 64) ||
+        !ReadTableInt(L, 1, "species_id", sp) ||
+        !ReadTableInt(L, 1, "level", lv) ||
+        !ReadTableInt(L, 1, "combat_power", power) ||
+        !ReadTableInt(L, 1, "base_hp_max", hp) ||
+        !ReadTableInt(L, 1, "base_str", str) ||
+        !ReadTableInt(L, 1, "base_agi", agi) ||
+        !ReadTableInt(L, 1, "base_spd", spd) ||
+        !ReadTableStr(L, 1, "weapon_csv", wcsv, 256) ||
+        !ReadTableStr(L, 1, "skill_csv", scsv, 256) ||
+        !ReadTableInt(L, 1, "snapshot_ver", ver) ||
+        !ReadTableInt(L, 1, "updated_at", upd)) {
+        return Reject(L, "invalid_fields");
+    }
+
+    constexpr game::db::SqlTemplate kUpsertSql =
+        "INSERT INTO `d_defense_snapshot` (`user_id`, `server_id`, `name`, `species_id`, `level`, "
+        "`combat_power`, `base_hp_max`, `base_str`, `base_agi`, `base_spd`, `weapon_csv`, `skill_csv`, "
+        "`snapshot_ver`, `updated_at`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON DUPLICATE KEY UPDATE `server_id` = VALUES(`server_id`), `name` = VALUES(`name`), "
+        "`species_id` = VALUES(`species_id`), `level` = VALUES(`level`), "
+        "`combat_power` = VALUES(`combat_power`), `base_hp_max` = VALUES(`base_hp_max`), "
+        "`base_str` = VALUES(`base_str`), `base_agi` = VALUES(`base_agi`), `base_spd` = VALUES(`base_spd`), "
+        "`weapon_csv` = VALUES(`weapon_csv`), `skill_csv` = VALUES(`skill_csv`), "
+        "`snapshot_ver` = VALUES(`snapshot_ver`), `updated_at` = VALUES(`updated_at`)";
+
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    game::db::SqlParams params{uid, sid, name, sp, lv, power, hp, str, agi, spd, wcsv, scsv, ver, upd};
+    const auto status = engine->db_->proxy.AsyncExecute(uid, kUpsertSql, std::move(params),
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_upsert_defense_snapshot");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbInsertBattleRecord(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || !lua_istable(L, 1) || !lua_isfunction(L, 2))
+        return Reject(L, "invalid_argument");
+
+    int64_t rid = 0, owner = 0, rep_id = 0, btype = 0, is_atk = 0, opp_uid = 0;
+    int64_t opp_sp = 0, opp_lv = 0, opp_pow = 0, is_win = 0, can_rev = 0, rev_exp = 0, created = 0;
+    std::string opp_name, summary;
+    if (!ReadTableInt(L, 1, "record_id", rid) || rid <= 0 ||
+        !ReadTableInt(L, 1, "owner_uid", owner) || owner <= 0 ||
+        !ReadTableInt(L, 1, "replay_id", rep_id) ||
+        !ReadTableInt(L, 1, "battle_type", btype) ||
+        !ReadTableInt(L, 1, "is_attacker", is_atk) ||
+        !ReadTableInt(L, 1, "opponent_uid", opp_uid) ||
+        !ReadTableStr(L, 1, "opponent_name", opp_name, 64) ||
+        !ReadTableInt(L, 1, "opponent_species_id", opp_sp) ||
+        !ReadTableInt(L, 1, "opponent_level", opp_lv) ||
+        !ReadTableInt(L, 1, "opponent_power", opp_pow) ||
+        !ReadTableInt(L, 1, "is_win", is_win) ||
+        !ReadTableInt(L, 1, "can_revenge", can_rev) ||
+        !ReadTableInt(L, 1, "revenge_expire_at", rev_exp) ||
+        !ReadTableInt(L, 1, "created_at", created) ||
+        !ReadTableStr(L, 1, "summary_text", summary, 160)) {
+        return Reject(L, "invalid_fields");
+    }
+
+    constexpr game::db::SqlTemplate kInsertSql =
+        "INSERT INTO `d_battle_record` (`record_id`, `owner_uid`, `replay_id`, `battle_type`, "
+        "`is_attacker`, `opponent_uid`, `opponent_name`, `opponent_species_id`, `opponent_level`, "
+        "`opponent_power`, `is_win`, `can_revenge`, `revenge_expire_at`, `created_at`, `summary_text`) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    game::db::SqlParams params{rid, owner, rep_id, btype, is_atk, opp_uid, opp_name,
+                               opp_sp, opp_lv, opp_pow, is_win, can_rev, rev_exp, created, summary};
+    const auto status = engine->db_->proxy.AsyncExecute(owner, kInsertSql, std::move(params),
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_insert_battle_record");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbMarkRevengeUsed(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 3 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) || !lua_isfunction(L, 3))
+        return Reject(L, "invalid_argument");
+    const auto owner = lua_tointeger(L, 1);
+    const auto record_id = lua_tointeger(L, 2);
+    if (owner <= 0 || record_id <= 0) return Reject(L, "invalid_argument");
+
+    constexpr game::db::SqlTemplate kUpdateSql =
+        "UPDATE `d_battle_record` SET `can_revenge` = 0 WHERE `record_id` = ? AND `owner_uid` = ? AND `can_revenge` = 1";
+    lua_pushvalue(L, 3);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(owner, kUpdateSql, {record_id, owner},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_mark_revenge_used");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbLoadBattleRecords(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 3 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) || !lua_isfunction(L, 3))
+        return Reject(L, "invalid_argument");
+    const auto owner = lua_tointeger(L, 1);
+    const auto limit = lua_tointeger(L, 2);
+    if (owner <= 0 || limit <= 0 || limit > 100) return Reject(L, "invalid_argument");
+
+    constexpr game::db::SqlTemplate kSelectSql =
+        "SELECT `record_id`, `replay_id`, `battle_type`, `is_attacker`, `opponent_uid`, `opponent_name`, "
+        "`opponent_species_id`, `opponent_level`, `opponent_power`, `is_win`, `can_revenge`, "
+        "`revenge_expire_at`, `created_at`, `summary_text` FROM `d_battle_record` "
+        "WHERE `owner_uid` = ? ORDER BY `created_at` DESC, `record_id` DESC LIMIT ?";
+
+    lua_pushvalue(L, 3);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncQuery(owner, kSelectSql, {owner, limit},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            if (!r.ok) {
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+                lua_pushinteger(state, r.error_code);
+                engine->ProtectedCall(3, 0, "db_load_battle_records");
+                return;
+            }
+            bool ok = true;
+            lua_createtable(state, static_cast<int>(r.data.rows.size()), 0);
+            for (size_t i = 0; i < r.data.rows.size(); ++i) {
+                const auto& c = r.data.rows[i];
+                if (c.size() != 14) { ok = false; break; }
+                int64_t rid = 0, rep_id = 0, btype = 0, is_atk = 0, opp_uid = 0;
+                int64_t opp_sp = 0, opp_lv = 0, opp_pow = 0, is_win = 0, can_rev = 0, rev_exp = 0, created = 0;
+                if (!ParseI64(c[0], rid) || !ParseI64(c[1], rep_id) || !ParseI64(c[2], btype) ||
+                    !ParseI64(c[3], is_atk) || !ParseI64(c[4], opp_uid) || !ParseI64(c[6], opp_sp) ||
+                    !ParseI64(c[7], opp_lv) || !ParseI64(c[8], opp_pow) || !ParseI64(c[9], is_win) ||
+                    !ParseI64(c[10], can_rev) || !ParseI64(c[11], rev_exp) || !ParseI64(c[12], created)) {
+                    ok = false; break;
+                }
+                lua_createtable(state, 0, 14);
+                auto si = [&](const char* k, int64_t v) { lua_pushinteger(state, v); lua_setfield(state, -2, k); };
+                auto sb = [&](const char* k, bool v) { lua_pushboolean(state, v); lua_setfield(state, -2, k); };
+                auto ss = [&](const char* k, const std::string& v) {
+                    lua_pushlstring(state, v.data(), v.size()); lua_setfield(state, -2, k);
+                };
+                si("record_id", rid); si("replay_id", rep_id); si("battle_type", btype);
+                sb("is_attacker", is_atk != 0); si("opponent_uid", opp_uid); ss("opponent_name", c[5]);
+                si("opponent_species_id", opp_sp); si("opponent_level", opp_lv); si("opponent_power", opp_pow);
+                sb("is_win", is_win != 0); sb("can_revenge", can_rev != 0);
+                si("revenge_expire_at", rev_exp); si("created_at", created); ss("summary_text", c[13]);
+                lua_rawseti(state, -2, static_cast<lua_Integer>(i + 1));
+            }
+            if (!ok) {
+                lua_pop(state, 1);
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+            } else {
+                lua_pushboolean(state, true);
+                lua_insert(state, -2);
+            }
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_load_battle_records");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbInsertBattleReplay(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 4 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) ||
+        !lua_istable(L, 3) || !lua_isfunction(L, 4))
+        return Reject(L, "invalid_argument");
+    const auto replay_id = lua_tointeger(L, 1);
+    const auto created_at = lua_tointeger(L, 2);
+    if (replay_id <= 0 || created_at < 0) return Reject(L, "invalid_argument");
+
+    std::string err;
+    auto msg = ReadProto(L, 3, client::BattleReplay::default_instance(), err);
+    if (!msg) return Reject(L, "invalid_payload");
+    std::string bytes;
+    if (!msg->SerializeToString(&bytes)) return Reject(L, "serialize_failed");
+    std::string hex = BytesToHex(bytes);
+    if (hex.size() > 14000) return Reject(L, "replay_too_large");
+
+    constexpr game::db::SqlTemplate kInsertSql =
+        "INSERT INTO `d_battle_replay` (`replay_id`, `created_at`, `payload_hex`) VALUES (?, ?, ?)";
+    lua_pushvalue(L, 4);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        replay_id, kInsertSql, {replay_id, created_at, std::move(hex)},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_insert_battle_replay");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbLoadBattleReplay(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || !lua_isinteger(L, 1) || !lua_isfunction(L, 2))
+        return Reject(L, "invalid_argument");
+    const auto replay_id = lua_tointeger(L, 1);
+    if (replay_id <= 0) return Reject(L, "invalid_argument");
+
+    constexpr game::db::SqlTemplate kSelectSql =
+        "SELECT `payload_hex` FROM `d_battle_replay` WHERE `replay_id` = ?";
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncQuery(replay_id, kSelectSql, {replay_id},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            if (!r.ok) {
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+                lua_pushinteger(state, r.error_code);
+                engine->ProtectedCall(3, 0, "db_load_battle_replay");
+                return;
+            }
+            if (r.data.rows.empty()) {
+                lua_pushboolean(state, true);
+                lua_pushnil(state);
+                lua_pushinteger(state, 0);
+                engine->ProtectedCall(3, 0, "db_load_battle_replay");
+                return;
+            }
+            std::string raw;
+            client::BattleReplay replay;
+            std::string err;
+            if (r.data.rows[0].size() != 1 || !HexToBytes(r.data.rows[0][0], raw) ||
+                !replay.ParseFromString(raw)) {
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+                lua_pushinteger(state, 0);
+                engine->ProtectedCall(3, 0, "db_load_battle_replay");
+                return;
+            }
+            lua_pushboolean(state, true);
+            if (!PushProto(state, replay, err)) {
+                lua_pop(state, 1);
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+            }
+            lua_pushinteger(state, 0);
+            engine->ProtectedCall(3, 0, "db_load_battle_replay");
+        });
+    return FinishSubmit(L, ref, status);
 }
 
 }  // namespace game::script

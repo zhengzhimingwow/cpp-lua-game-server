@@ -121,12 +121,10 @@ end
 
 local function failed(r, reason)
     r.saving = nil
-    if reason ~= "queue_full" or not G.State.stopping then
-        r.failures = r.failures + 1
-        local server_id = r.key.server_id or rawget(r.row, "server_id") or "-"
-        cpp.log_warn(string.format("[Save] table=%s server=%s shard_key=%d version=%d reason=%s failures=%d",
-            r.name, server_id, r.key[schemas[r.name].shard_key], r.version, tostring(reason), r.failures))
-    end
+    r.failures = r.failures + 1
+    local server_id = r.key.server_id or rawget(r.row, "server_id") or "-"
+    cpp.log_warn(string.format("[Save] table=%s server=%s shard_key=%d version=%d reason=%s failures=%d",
+        r.name, server_id, r.key[schemas[r.name].shard_key], r.version, tostring(reason), r.failures))
     schedule(r, math.min(30000, 1000 * (1 << math.min(r.failures, 5))))
 end
 

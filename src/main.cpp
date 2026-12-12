@@ -52,7 +52,6 @@ bool StartDatabase(game::db::DBProxy& db, bool& enabled) {
         config.mysql.host.empty() || config.mysql.database.empty() ||
         !ReadUnsigned("GAME_DB_PORT", config.mysql.port) ||
         !ReadUnsigned("GAME_DB_WORKERS", config.worker_count) ||
-        !ReadUnsigned("GAME_DB_QUEUE_CAPACITY", config.queue_capacity) ||
         !ReadUnsigned("GAME_DB_KEEPALIVE_SEC", config.keepalive_sec, 0)) {
         LOG_ERROR("[DBProxy] Invalid database settings");
         return false;
@@ -61,7 +60,7 @@ bool StartDatabase(game::db::DBProxy& db, bool& enabled) {
     return enabled;
 }
 
-// 停服分批补交所有动态表的脏记录。先 Stop 会使队列满时被拒绝的任务无法补交。
+// 停服时先提交所有可写快照，回调仍可能触发读回核对、失败重试或补存新版本。
 bool FlushRecords(game::script::LuaEngine& lua, game::db::DBProxy& db) {
     for (;;) {
         const int dirty = lua.FlushRecords();

@@ -182,6 +182,13 @@ if(BUILD_TESTING)
         TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
     add_test(NAME lua_async COMMAND test_async)
 
+    add_executable(test_brawl tests/test_brawl.cpp)
+    target_link_libraries(test_brawl PRIVATE game_base)
+    target_compile_definitions(test_brawl PRIVATE
+        SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
+        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    add_test(NAME brawl_m1 COMMAND test_brawl)
+
     generate_proto_library(test_proto "${CMAKE_CURRENT_SOURCE_DIR}/tests" ""
                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/lua_protobuf_fixture.proto")
     add_executable(test_lua_protobuf tests/test_lua_protobuf.cpp)

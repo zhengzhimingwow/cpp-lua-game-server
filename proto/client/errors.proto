@@ -10,4 +10,25 @@ enum ErrorCode {
   ERROR_INVALID_ARGUMENT = 3;  // 消息结构合法，业务参数不合法。
   ERROR_INTERNAL = 4;          // 处理器执行或响应编码失败。
   ERROR_WRONG_DIRECTION = 5;   // 客户端发送了服务端下行消息。
+
+  // 100~199：会话与登录
+  ERROR_NOT_LOGGED_IN = 100;       // 未登录角色即请求业务接口。
+  ERROR_ALREADY_LOGGED_IN = 101;   // 当前连接已绑定角色。
+  ERROR_PLAYER_BUSY = 102;         // 角色正在加载或下线存盘中，请稍后重试。
+  ERROR_INVALID_NAME = 103;        // 角色名长度或字符不合法。
+  ERROR_INVALID_SPECIES = 104;     // 动物物种 ID 不存在。
+
+  // 200~299：都市搞笑动物大乱斗 M1 核心玩法
+  ERROR_STAMINA_NOT_ENOUGH = 200;  // 体力不足。
+  ERROR_STAGE_LOCKED = 201;        // PVE 关卡尚未解锁或不存在。
+  ERROR_NO_PENDING_PICK = 202;     // 当前没有待选择的升级盲盒。
+  ERROR_INVALID_PICK_OPTION = 203; // 选择的候选项不在本次三选一列表中。
+  ERROR_PENDING_PICK_FIRST = 204;  // 必须先完成当前升级三选一才能继续挑战。
+
+  // 205~219：异步 PvP 与战报复仇（M2）
+  ERROR_PVP_TARGET_LIMIT = 205;    // 今日对该对手主动挑战次数已达上限。
+  ERROR_REVENGE_UNAVAILABLE = 206; // 该战报不可复仇或已超过 24 小时有效期。
+  ERROR_TARGET_NOT_FOUND = 207;    // 目标玩家不存在或暂无防守快照。
+  ERROR_REPLAY_NOT_FOUND = 208;    // 战报不存在或已清理。
+  ERROR_REFRESH_COOLDOWN = 209;    // 刷新对手列表冷却中。
 }

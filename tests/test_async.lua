@@ -61,9 +61,9 @@ assert(async.run(1, function()
     assert(sync.n == 3 and sync[1] == nil and sync[2] == "sync" and sync[3] == nil)
     local ok, reason = async.await(function(callback)
         done.rejected = callback
-        return false, "queue_full"
+        return false, "not_running"
     end, 60000)
-    assert(ok == false and reason == "queue_full")
+    assert(ok == false and reason == "not_running")
     immediate = true
 
     local result = table.pack(async.await(capture("first"), 60000))

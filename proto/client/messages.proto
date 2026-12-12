@@ -3,6 +3,7 @@ syntax = "proto3";
 package game.client;
 
 import "client/errors.proto";
+import public "client/brawl.proto";
 
 // WebSocket 二进制消息起始的 16 位大端消息号。MSG_C2S_HERO_LEVEL_UP 对应 C2S_HeroLevelUp。
 enum MessageId {
@@ -13,6 +14,28 @@ enum MessageId {
   MSG_S2C_ECHO = 1102;
   MSG_C2S_PING = 1103;
   MSG_S2C_PONG = 1104;
+
+  // 2001~2099：开发期登录/创角（正式账号鉴权接入后替换）
+  MSG_C2S_DEV_LOGIN = 2001;
+  MSG_S2C_DEV_LOGIN = 2002;
+
+  // 2101~2199：都市国潮猫猫大乱斗 M1 核心玩法
+  MSG_C2S_FIGHTER_INFO = 2101;
+  MSG_S2C_FIGHTER_INFO = 2102;
+  MSG_C2S_PVE_CHALLENGE = 2103;
+  MSG_S2C_PVE_CHALLENGE = 2104;
+  MSG_C2S_CHOOSE_UPGRADE = 2105;
+  MSG_S2C_CHOOSE_UPGRADE = 2106;
+
+  // 2201~2299：异步 PvP、防守快照与战报复仇（M2）
+  MSG_C2S_PVP_TARGET_LIST = 2201;
+  MSG_S2C_PVP_TARGET_LIST = 2202;
+  MSG_C2S_PVP_CHALLENGE = 2203;
+  MSG_S2C_PVP_CHALLENGE = 2204;
+  MSG_C2S_BATTLE_RECORD_LIST = 2205;
+  MSG_S2C_BATTLE_RECORD_LIST = 2206;
+  MSG_C2S_GET_BATTLE_REPLAY = 2207;
+  MSG_S2C_GET_BATTLE_REPLAY = 2208;
 }
 
 // request_id 是触发错误的原始消息号，不是流水号。

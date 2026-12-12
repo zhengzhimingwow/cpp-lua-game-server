@@ -90,6 +90,14 @@ private:
     static int L_AddTimerRepeat(lua_State* L);
     static int L_CancelTimer(lua_State* L);
     static int L_DbInsertUser(lua_State* L);
+    static int L_DbLoadArsenal(lua_State* L);
+    static int L_DbInsertArsenal(lua_State* L);
+    static int L_DbUpsertDefenseSnapshot(lua_State* L);
+    static int L_DbInsertBattleRecord(lua_State* L);
+    static int L_DbMarkRevengeUsed(lua_State* L);
+    static int L_DbLoadBattleRecords(lua_State* L);
+    static int L_DbInsertBattleReplay(lua_State* L);
+    static int L_DbLoadBattleReplay(lua_State* L);
     static int L_SnapshotTables(lua_State* L);
     static int L_DbLoadRecord(lua_State* L);
     static int L_DbSaveRecord(lua_State* L);

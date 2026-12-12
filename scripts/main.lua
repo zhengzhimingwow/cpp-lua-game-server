@@ -84,10 +84,16 @@ local autosave = require("common.autosave")
 local async = require("common.async")
 local player = require("gamesvr.player")
 local PlayerBase = require("gamesvr.player_base")
+local pvp = require("gamesvr.pvp")
 
 -- 监听端口前按 UID 分页加载。新角色在两张表提交后走同一个入口。
 function OnUserBase(row)
     PlayerBase.register(row)
+end
+
+-- 启服同步预载异步 PvP 防守快照，供离线对手匹配直接读取。
+function OnDefenseSnapshot(row)
+    pvp.register_snapshot(row)
 end
 
 -- 支持进程内多个区服。未配置时按首次用号请求异步申请。

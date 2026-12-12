@@ -50,7 +50,7 @@ struct IdAllocator::Pool : std::enable_shared_from_this<Pool> {
 
     void CheckSubmit(db::SubmitStatus status) {
         if (status != db::SubmitStatus::kAccepted) {
-            Fail(status == db::SubmitStatus::kQueueFull ? "queue_full" : "not_running");
+            Fail("not_running");
         }
     }
 
@@ -161,8 +161,7 @@ IdResult IdAllocator::Next(int sid, std::string_view biz) {
     if (!pool) return {0, "invalid_argument"};
     if (const char* error = pool->Ensure()) return {0, error};
     const int64_t id = sid * kStride + pool->active.next++;
-    // 极小号段可能直到最后一个 ID 才达到 80%。此时让本次创角优先占用队列，
-    // 避免 step=1 且队列容量为 1 时，预取请求永远抢占唯一名额。
+    // 当前段已用完时，下一次用号再切换到备用段或申请新段。
     if (!pool->active.Empty()) pool->Refill();
     return {id, nullptr};
 }

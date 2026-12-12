@@ -54,8 +54,7 @@ const char* TemplateError(std::string_view sql, size_t count, bool query) {
         if (verb != "SELECT" && verb != "SHOW" && verb != "DESCRIBE" && verb != "DESC" &&
             verb != "EXPLAIN") return "unsupported Query statement";
     } else if (verb != "INSERT" && verb != "UPDATE" && verb != "DELETE" && verb != "REPLACE" &&
-               verb != "SET" && verb != "KILL" && verb != "CREATE" && verb != "DROP" &&
-               verb != "BEGIN" && verb != "START" && verb != "COMMIT" && verb != "ROLLBACK") {
+               verb != "SET" && verb != "KILL" && verb != "CREATE" && verb != "DROP") {
         return "unsupported Execute statement";
     }
     if (verb == "SET") {
@@ -295,6 +294,7 @@ int64_t MysqlConn::InsertRows(const std::vector<SqlStatement>& inserts) {
         RecordBindError("", "empty insert batch");
         return -1;
     }
+    // 在写第一行前校验整组模板，避免后续模板错误导致部分写入。
     for (const auto& [sql, params] : inserts) {
         auto text = sql.Text();
         const char* error = TemplateError(text, params.size(), false);
@@ -303,31 +303,13 @@ int64_t MysqlConn::InsertRows(const std::vector<SqlStatement>& inserts) {
             return -1;
         }
     }
-    if (!mysql_ && !Connect()) return -1;
-    // 常规 Execute 可能自动重连。事务内只能在原连接上执行，失败时关闭连接回滚。
-    try {
-        if (RunOnce("START TRANSACTION", {}, nullptr) < 0) {
-            Close();
-            return -1;
-        }
-        for (const auto& [sql, params] : inserts) {
-            const auto rows = RunOnce(sql.Text(), params, nullptr);
-            if (rows != 1) {
-                if (rows >= 0) RecordBindError(sql.Text(), "expected one inserted row");
-                if (mysql_rollback(mysql_)) Close();
-                return -1;
-            }
-        }
-        if (RunOnce("COMMIT", {}, nullptr) < 0) {
-            Close();
-            return -1;
-        }
-    } catch (...) {
-        Close();
-        throw;
+    // 每行独立自动提交。断线处理只针对当前语句，已完成的行不重放。
+    for (const auto& [sql, params] : inserts) {
+        const auto rows = Execute(sql, params);
+        if (rows == 1) continue;
+        if (rows >= 0) RecordBindError(sql.Text(), "expected one inserted row");
+        return -1;
     }
-    last_errno_ = 0;
-    last_error_.clear();
     return static_cast<int64_t>(inserts.size());
 }
 

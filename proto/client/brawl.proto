@@ -1,0 +1,244 @@
+syntax = "proto3";
+
+package game.client;
+
+// ==================== 公共枚举 ====================
+
+enum BattleType {
+  BATTLE_TYPE_UNSPECIFIED = 0;
+  BATTLE_TYPE_PVE = 1;          // M1：都市街头踢馆
+  BATTLE_TYPE_PVP = 2;          // M2 预留：异步乐斗
+  BATTLE_TYPE_PVP_REVENGE = 3;  // M2 预留：战报复仇
+}
+
+enum BattleActionType {
+  ACTION_UNSPECIFIED = 0;
+  ACTION_WEAPON_ATK = 1;     // 武器攻击
+  ACTION_SKILL_CAST = 2;     // 主动技能
+  ACTION_FIST_ATK = 3;       // 徒手攻击
+  ACTION_COUNTER = 4;        // 触发反击
+  ACTION_COMBO = 5;          // 触发连击追击
+  ACTION_THROW_WEAPON = 6;   // 触发【掀桌狂扔】
+  ACTION_DISARM = 7;         // 缴械对手武器
+  ACTION_STEAL_WEAPON = 8;   // 偷取对手武器（地铁皮搋子）
+  ACTION_FEIGN_DEATH = 9;    // 触发【现场躺平】免死回血
+  ACTION_DOT_TICK = 10;      // 持续扣血（隔夜螺蛳粉臭气）
+  ACTION_SELF_HURT = 11;     // 自伤（甩飞蓝牙耳机盒砸自己脚）
+  ACTION_STUN_SKIP = 12;     // 眩晕跳过本回合
+}
+
+// 动作结果位掩码（按位组合填入 BattleEvent.flags）
+enum BattleFlag {
+  BATTLE_FLAG_NONE = 0;
+  BATTLE_FLAG_MISS = 1;             // 1 << 0 闪避
+  BATTLE_FLAG_CRIT = 2;             // 1 << 1 暴击
+  BATTLE_FLAG_STUN = 4;             // 1 << 2 造成眩晕
+  BATTLE_FLAG_POISON = 8;           // 1 << 3 附带臭气中毒
+  BATTLE_FLAG_ANTI_HEAL = 16;       // 1 << 4 附带禁疗（过期五仁月饼）
+  BATTLE_FLAG_SHIELD = 32;          // 1 << 5 获得平底锅护盾
+  BATTLE_FLAG_WEAPON_CONSUMED = 64; // 1 << 6 投掷/狂扔导致本场消耗该武器
+  BATTLE_FLAG_DISARMED = 128;       // 1 << 7 对手武器被缴械
+}
+
+// ==================== 核心数据结构 ====================
+
+// 斗士最终属性面板（比率统一为万分比整数，例如 1500 = 15%）
+message FighterStats {
+  int32 hp_max = 1;
+  int32 str = 2;
+  int32 agi = 3;
+  int32 spd = 4;
+  int32 atk_base = 5;
+  int32 hit_rate = 6;
+  int32 dodge_rate = 7;
+  int32 crit_rate = 8;
+  int32 crit_dmg = 9;
+  int32 combo_rate = 10;
+  int32 counter_rate = 11;
+}
+
+// 升级三选一盲盒状态（支持连升多级排队领悟；未选完前禁止开启下一场战斗）
+message PendingUpgrade {
+  int32 remaining_count = 1;      // 剩余待领悟次数（含本次）
+  repeated int32 option_ids = 2;  // 本次随机出的最多 3 个候选项（武器/技能/属性强化 ID）
+}
+
+// 玩家自身完整乐斗档案
+message FighterProfile {
+  int64 user_id = 1;
+  string name = 2;
+  int32 species_id = 3;           // 动物物种 ID（1卡皮巴拉 2大橘 3柴犬 4哈士奇 5大鹅 6袋鼠）
+  int32 level = 4;
+  int64 exp = 5;
+  int64 next_level_exp = 6;
+  int64 combat_power = 7;         // 展示战力
+  int32 stamina = 8;              // 当前实时结算后的体力
+  int32 stamina_max = 9;          // 体力上限（默认 100）
+  int64 next_stamina_at = 10;     // 下 1 点体力恢复的 Unix 秒级时间戳（满体力时为 0）
+  int32 pve_max_cleared = 11;     // 已通关最高 PVE 关卡 ID（0 表示尚未通关）
+  FighterStats stats = 12;
+  repeated int32 weapon_ids = 13; // 永久武器库
+  repeated int32 skill_ids = 14;  // 永久技能库
+  PendingUpgrade pending_upgrade = 15;
+}
+
+// 战斗双方开战快照（用于客户端初始化血条、形象与武库展示）
+message BattleActorSnapshot {
+  int64 uid = 1;                  // NPC 填 0
+  int32 npc_stage_id = 2;         // PVE Boss 关卡 ID，玩家填 0
+  string name = 3;
+  int32 species_id = 4;
+  int32 level = 5;
+  int32 hp_max = 6;
+  repeated int32 weapon_ids = 7;
+  repeated int32 skill_ids = 8;
+}
+
+// 单步原子战斗事件（客户端按序播放演出与搞笑战报文案）
+message BattleEvent {
+  int32 round = 1;
+  int32 actor_side = 2;           // 1 = 攻方（玩家）, 2 = 守方（Boss/对手）
+  BattleActionType action_type = 3;
+  int32 ref_id = 4;               // 触发的武器 ID 或技能 ID（徒手/跳过时为 0）
+  int32 extra_ref_id = 5;         // 附加目标 ID（如被缴械/被偷取的武器 ID）
+  int32 flags = 6;                // BattleFlag 位掩码组合
+  int32 damage = 7;               // 本次扣血量
+  int32 heal = 8;                 // 本次回复量
+  int32 attacker_hp_after = 9;    // 本步结束后攻方血量
+  int32 defender_hp_after = 10;   // 本步结束后守方血量
+}
+
+// 完整战报（M1 直传客户端，M2 同时用于异步回放）
+message BattleReplay {
+  int64 replay_id = 1;
+  BattleType battle_type = 2;
+  int64 timestamp = 3;            // 战斗发生时间戳（秒）
+  int32 winner_side = 4;          // 1 = 攻方胜, 2 = 守方胜
+  BattleActorSnapshot attacker = 5;
+  BattleActorSnapshot defender = 6;
+  repeated BattleEvent events = 7;
+}
+
+// 战后结算摘要
+message BattleReward {
+  int64 exp_gained = 1;
+  bool first_clear = 2;           // 是否触发 PVE 首通奖励
+  int32 level_before = 3;
+  int32 level_after = 4;
+  bool stamina_refilled = 5;      // 本场升级触发了体力回满
+}
+
+// ==================== 顶层请求 / 响应 ====================
+
+// 开发期免鉴权快速登录/创角（账号不存在则自动创角）
+message C2S_DevLogin {
+  int32 server_id = 1;
+  string account = 2;
+  string name = 3;                // 新账号首次创角时使用
+  int32 species_id = 4;           // 新账号首次创角时选择动物（1~6）
+}
+
+message S2C_DevLogin {
+  bool is_new_user = 1;
+  FighterProfile profile = 2;
+}
+
+// 拉取最新角色信息（含实时体力懒计算结果）
+message C2S_FighterInfo {}
+
+message S2C_FighterInfo {
+  FighterProfile profile = 1;
+}
+
+// 发起 PVE 都市街头踢馆（若存在未完成的升级三选一则返回 ERROR_PENDING_PICK_FIRST）
+message C2S_PveChallenge {
+  int32 stage_id = 1;             // 目标关卡（需 <= pve_max_cleared + 1）
+}
+
+message S2C_PveChallenge {
+  BattleReplay replay = 1;
+  BattleReward reward = 2;
+  FighterProfile profile = 3;     // 结算后的最新角色状态
+}
+
+// 升级三选一领悟确认
+message C2S_ChooseUpgrade {
+  int32 chosen_id = 1;            // 必须是当前 pending_upgrade.option_ids 之一
+}
+
+message S2C_ChooseUpgrade {
+  int32 chosen_id = 1;
+  FighterProfile profile = 2;     // 领悟并重算属性后的最新角色状态（若还有剩余次数会自动带出下一组三选一）
+}
+
+// ==================== M2：异步 PvP、战报与复仇 ====================
+
+message PvpTarget {
+  int64 target_uid = 1;           // 真实玩家 UID；机器人填 0
+  int32 bot_seed = 2;             // 机器人确定性种子；真实玩家填 0
+  bool is_bot = 3;
+  string name = 4;
+  int32 species_id = 5;
+  int32 level = 6;
+  int64 combat_power = 7;
+  int32 today_attacked = 8;       // 今日已主动挑战该目标的次数
+  int32 daily_limit = 9;          // 每日单目标主动挑战上限（默认 3）
+}
+
+message BattleRecordSummary {
+  int64 record_id = 1;
+  int64 replay_id = 2;
+  BattleType battle_type = 3;
+  bool is_attacker = 4;           // true=我打别人, false=别人偷袭我
+  int64 opponent_uid = 5;         // 机器人填 0
+  string opponent_name = 6;
+  int32 opponent_species_id = 7;
+  int32 opponent_level = 8;
+  int64 opponent_power = 9;
+  bool is_win = 10;               // 以当前记录拥有者视角是否获胜
+  bool can_revenge = 11;          // 是否可发起一键复仇（仅被击败且未过 24h 为 true）
+  int64 revenge_expire_at = 12;   // 复仇过期时间戳（秒，不可复仇时为 0）
+  int64 created_at = 13;
+  string summary_text = 14;       // 搞笑战报一句摘要
+}
+
+// 拉取/刷新同等级段异步 PvP 对手列表（含机器人补位）
+message C2S_PvpTargetList {
+  bool refresh = 1;               // true=强制刷新（受 10 秒冷却限制）
+}
+
+message S2C_PvpTargetList {
+  repeated PvpTarget targets = 1;
+  int64 next_refresh_at = 2;      // 下次可免费刷新的 Unix 秒级时间戳（0 表示立即可刷）
+}
+
+// 发起异步 PvP 挑战或复仇（三选一未选完时返回 ERROR_PENDING_PICK_FIRST）
+message C2S_PvpChallenge {
+  int64 target_uid = 1;           // 挑战真实玩家时填 UID
+  int32 bot_seed = 2;             // 挑战机器人时填 bot_seed（target_uid 为 0）
+  int64 revenge_record_id = 3;    // 复仇时填被袭战报 record_id（仅耗 5 体力）
+}
+
+message S2C_PvpChallenge {
+  BattleReplay replay = 1;
+  BattleReward reward = 2;
+  FighterProfile profile = 3;
+  int64 record_id = 4;            // 攻方新落库的战报摘要 ID
+}
+
+// 拉取最近 30 条攻守战报摘要
+message C2S_BattleRecordList {}
+
+message S2C_BattleRecordList {
+  repeated BattleRecordSummary records = 1;
+  int32 pending_revenge_count = 2;// 当前可复仇条数（供客户端展示小红点）
+}
+
+// 按 replay_id 拉取完整战报回放
+message C2S_GetBattleReplay {
+  int64 replay_id = 1;
+}
+
+message S2C_GetBattleReplay {
+  BattleReplay replay = 1;
+}

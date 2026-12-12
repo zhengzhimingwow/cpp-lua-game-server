@@ -54,7 +54,7 @@
 **接入顺序。** 现有接口在连接解绑或停服冻结后会拒绝更新。实现时要保留以下顺序。
 
 - 正常下线先停止接收该玩家的新操作，在 [player.logout](../scripts/gamesvr/player.lua) 清空 `p.conn_id` 前刷新并登记有效结果，再解绑并执行 `autosave.release`。保存确认前仍拒绝重登。
-- 停服时先停止新操作，在 [OnShutdown](../scripts/main.lua) 调用 `autosave.begin_shutdown()` 前处理待发布结果。随后沿用[现有分批存盘流程](../src/main.cpp)。无法重建的派生结果保持失效，优先保存原始数据。
+- 停服时先停止新操作，在 [OnShutdown](../scripts/main.lua) 调用 `autosave.begin_shutdown()` 前处理待发布结果。随后沿用[现有停服存盘流程](../src/main.cpp)。无法重建的派生结果保持失效，优先保存原始数据。
 
 ## 5. 实施和验收
 

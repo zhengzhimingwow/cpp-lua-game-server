@@ -2,6 +2,8 @@
 -- GameSvr 业务消息处理器（纯逻辑模块，无本地状态，可随时不停机 G.reload 热更）
 -- ============================================================================
 
+local brawl = require("gamesvr.brawl")
+local pvp = require("gamesvr.pvp")
 local M = {}
 
 function M.on_connect(conn_id, peer_addr)
@@ -24,6 +26,38 @@ end
 
 function M.C2S_Ping(_, req)
     return "S2C_Pong", { nonce = req.nonce, server_time_ms = cpp.now_ms() }
+end
+
+function M.C2S_DevLogin(sess, req, conn_id)
+    return brawl.dev_login(sess, req, conn_id)
+end
+
+function M.C2S_FighterInfo(sess)
+    return brawl.fighter_info(sess)
+end
+
+function M.C2S_PveChallenge(sess, req)
+    return brawl.pve_challenge(sess, req)
+end
+
+function M.C2S_ChooseUpgrade(sess, req, conn_id)
+    return brawl.choose_upgrade(sess, req, conn_id)
+end
+
+function M.C2S_PvpTargetList(sess, req)
+    return pvp.target_list(sess, req)
+end
+
+function M.C2S_PvpChallenge(sess, req, conn_id)
+    return pvp.pvp_challenge(sess, req, conn_id)
+end
+
+function M.C2S_BattleRecordList(sess, req, conn_id)
+    return pvp.battle_record_list(sess, req, conn_id)
+end
+
+function M.C2S_GetBattleReplay(sess, req, conn_id)
+    return pvp.get_battle_replay(sess, req, conn_id)
 end
 
 function M.on_close(conn_id, reason)

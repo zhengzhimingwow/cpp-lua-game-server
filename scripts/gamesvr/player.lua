@@ -3,24 +3,47 @@ local autosave = require("common.autosave")
 local async = require("common.async")
 local PlayerBase = require("gamesvr.player_base")
 local PlayerWallet = require("gamesvr.player_wallet")
+local PlayerFighter = require("gamesvr.player_fighter")
+local PlayerArsenal = require("gamesvr.player_arsenal")
+local cfg = require("config.brawl_cfg")
 local M = {}
 
-function M.create(server_id, account, name, timeout_ms)
+local function initial_combat_power(fighter, arsenal)
+    local weapon_cnt = #arsenal
+    return fighter.base_hp_max + (fighter.base_str + fighter.base_agi + fighter.base_spd) * 12 + weapon_cnt * 40
+end
+
+-- species_id 可选，默认 3（社畜狸花猫）。
+function M.create(server_id, account, name, species_id, timeout_ms)
+    local sid = species_id or 3
+    if not cfg.SPECIES[sid] then return false, "invalid_species", 0 end
     local now = cpp.now_sec()
-    local base = PlayerBase.new_row(server_id, account, name, now)
     local wallet = PlayerWallet.new_row(now)
+    local fighter = PlayerFighter.new_row(sid, now)
+    local arsenal = PlayerArsenal.new_init_rows(now)
+    local base = PlayerBase.new_row(server_id, account, name, now, sid, initial_combat_power(fighter, arsenal))
     local ok, id, errno = async.await(function(done)
-        return cpp.db_insert_user(base, wallet, done)
+        return cpp.db_insert_user(base, wallet, fighter, arsenal, done)
     end, timeout_ms)
     if not ok then return false, id or "db_error", errno or 0 end
     return true, id, 0
 end
 
-local function bind(user_id, conn_id, wallet)
+local function bind(user_id, conn_id, wallet, fighter, arsenal)
     local p = {user_id = user_id, conn_id = conn_id}
     local ok, why = PlayerBase.attach(p)
     if not ok then return nil, why end
     ok, why = PlayerWallet.attach(p, wallet)
+    if not ok then
+        autosave.release(p)
+        return nil, why
+    end
+    ok, why = PlayerFighter.attach(p, fighter)
+    if not ok then
+        autosave.release(p)
+        return nil, why
+    end
+    ok, why = PlayerArsenal.attach(p, arsenal)
     if not ok then
         autosave.release(p)
         return nil, why
@@ -53,14 +76,28 @@ function M.load(user_id, timeout_ms)
     if not PlayerBase.exists(user_id) then return false, "not_found" end
     local guard <close> = setmetatable({uid = user_id, sess = sess}, loading_guard)
     sess.loading, state.loading[user_id] = user_id, sess
+
     local ok, wallet, errno = async.await(function(done)
         return PlayerWallet.load(user_id, done)
     end, timeout_ms)
     if not ok then return false, wallet or "db_error", errno or 0 end
+    if not wallet then return false, "wallet_missing", 0 end
+
+    local ok_f, fighter, errno_f = async.await(function(done)
+        return PlayerFighter.load(user_id, done)
+    end, timeout_ms)
+    if not ok_f then return false, fighter or "db_error", errno_f or 0 end
+    if not fighter then return false, "fighter_missing", 0 end
+
+    local ok_a, arsenal, errno_a = async.await(function(done)
+        return PlayerArsenal.load(user_id, done)
+    end, timeout_ms)
+    if not ok_a then return false, arsenal or "db_error", errno_a or 0 end
+
     if state.loading[user_id] ~= sess or state.sessions[conn_id] ~= sess then
         return false, "no_session"
     end
-    local p, why = bind(user_id, conn_id, wallet)
+    local p, why = bind(user_id, conn_id, wallet, fighter, arsenal)
     if not p then return false, why == "record_busy" and "player_busy" or why, 0 end
     state.players[user_id] = p
     sess.user_id = user_id

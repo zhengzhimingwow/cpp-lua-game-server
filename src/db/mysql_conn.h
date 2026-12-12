@@ -115,7 +115,7 @@ public:
     // 参数化写操作（INSERT / UPDATE / DELETE），返回影响行数；失败返回 -1
     // 断线策略：2006(未发出) 自动重连并重试一次；2013(执行中断线) 只重连不重试，防止重复写入
     int64_t Execute(const SqlTemplate& sql, const SqlParams& params = {});
-    // 一组单行 INSERT 共用一个事务。中途断线不重连续写，提交结果未知时不重放。
+    // 按顺序执行单行 INSERT。失败立即返回 -1，前面已自动提交的行保留。
     int64_t InsertRows(const std::vector<SqlStatement>& inserts);
 
     // 参数化查询；失败返回 false。查询幂等，断线自动重连并重试一次

@@ -36,7 +36,6 @@ void Drain(DBProxy& db) {
 
 void CheckKeepAlive(DBProxyConfig config) {
     config.worker_count = 1;
-    config.queue_capacity = 1;
     config.keepalive_sec = 1;
     DBProxy db;
     CHECK(db.Start(config));
@@ -84,14 +83,16 @@ void CheckShards(DBProxy& db, MysqlConn& control) {
             CHECK(slow_id == r.data.rows[0][1]);
             order.push_back(2);
         }) == kAccepted);
-    CHECK(db.AsyncQuery(kUid + 2, "SELECT 1", {}, [](DBResult) { CHECK(false); })
-          == SubmitStatus::kQueueFull);
+    CHECK(db.AsyncQuery(kUid + 2, "SELECT CONNECTION_ID()", {}, [&](DBResult r) {
+        CHECK(r.ok && r.data.rows.at(0).at(0) == slow_id);
+        order.push_back(3);
+    }) == kAccepted);
     CHECK(db.AsyncQuery(kUid + 1, "SELECT CONNECTION_ID()", {}, [&](DBResult r) {
         CHECK(r.ok && std::this_thread::get_id() == main_thread);
         fast_id = r.data.rows.at(0).at(0);
         order.push_back(0);
     }) == kAccepted);
-    CHECK(db.Pending() == 3 && db.Poll(0) == 0);
+    CHECK(db.Pending() == 4 && db.Poll(0) == 0);
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (order.empty()) {
         CHECK(std::chrono::steady_clock::now() < deadline);
@@ -101,8 +102,26 @@ void CheckShards(DBProxy& db, MysqlConn& control) {
     CHECK(control.Query("SELECT RELEASE_LOCK(?)", {name}, result));
     CHECK(result.rows.at(0).at(0) == "1");
     Drain(db);
-    CHECK((order == std::vector<int>{0, 1, 2}));
+    CHECK((order == std::vector<int>{0, 1, 2, 3}));
     CHECK(slow_id != fast_id);
+}
+
+// 连续提交到同一分片，全部入队后才派发回调。已执行但未派发的请求仍计入 Pending。
+void CheckBurst(DBProxy& db) {
+    constexpr unsigned int count = 2048;
+    const auto main_thread = std::this_thread::get_id();
+    unsigned int calls = 0;
+    for (unsigned int i = 0; i < count; ++i) {
+        CHECK(db.AsyncQuery(kUid, "SELECT ?", {i}, [&, i](DBResult r) {
+            CHECK(std::this_thread::get_id() == main_thread);
+            CHECK(calls == i && r.ok && r.data.rows.at(0).at(0) == std::to_string(i));
+            ++calls;
+            CHECK(db.Pending() == count - calls);
+        }) == kAccepted);
+    }
+    CHECK(calls == 0 && db.Pending() == count);
+    Drain(db);
+    CHECK(calls == count && db.Pending() == 0 && db.Poll() == 0);
 }
 
 void CheckCallbacks(DBProxy& db) {
@@ -110,11 +129,13 @@ void CheckCallbacks(DBProxy& db) {
     CHECK(db.AsyncQuery(kUid, "SELECT ?", {}, [&](DBResult r) {
         CHECK(!r.ok && !r.error.empty());
         ++calls;
-        // 队列原本已满。回调执行前应先归还容量，且回调中再次提交不能死锁。
+        // 派发前先扣减 Pending，回调中可以继续向同一分片提交任务。
+        CHECK(db.Pending() == 1);
         CHECK(db.AsyncQuery(kUid, "SELECT ?", {"new"}, [&](DBResult next) {
             CHECK(next.ok && next.data.rows.at(0).at(0) == "new" && calls == 2);
             ++calls;
         }) == kAccepted);
+        CHECK(db.Pending() == 2);
         throw std::runtime_error("expected callback exception");
     }) == kAccepted);
     SqlParams params{"before"};
@@ -201,7 +222,7 @@ void CheckUserAndShutdown(DBProxy& db, MysqlConn& control) {
     game::script::LuaEngine lua;
     CHECK(lua.Init(TEST_SCRIPT_DIR, "test_db_proxy.lua", nullptr, nullptr, &db));
     Drain(db);
-    lua.OnShutdown();
+    CHECK(lua.OnShutdown());
     CHECK(db.Pending() == 2);
     db.Stop();  // 不再调用 Poll，验证 Stop 也会派发所有剩余回调。
     CHECK(db.Pending() == 0);
@@ -224,7 +245,6 @@ int main() {
     cfg.mysql.database = "game_svr_db";
     cfg.mysql.password = "game_svr_dev_pwd";
     cfg.worker_count = 2;
-    cfg.queue_capacity = 2;
     const char* socket = std::getenv("MYSQL_UNIX_PORT");
     if (socket) cfg.mysql.host = "localhost";
     MysqlConn control(cfg.mysql);
@@ -242,9 +262,6 @@ int main() {
     invalid.worker_count = 0;
     CHECK(!db.Start(invalid));
     invalid = cfg;
-    invalid.queue_capacity = 0;
-    CHECK(!db.Start(invalid));
-    invalid = cfg;
     invalid.mysql.database = "dbproxy_missing_test_database";
     CHECK(!db.Start(invalid));
     CHECK(db.Start(cfg));
@@ -252,6 +269,7 @@ int main() {
     CHECK(db.AsyncQuery(-1, "SELECT 1", {}, unexpected) == SubmitStatus::kInvalidArgument);
     CHECK(db.AsyncQuery(kUid, "SELECT 1", {}, {}) == SubmitStatus::kInvalidArgument);
     CheckShards(db, control);
+    CheckBurst(db);
     CheckCallbacks(db);
     CheckUserAndShutdown(db, control);
     CHECK(db.AsyncQuery(kUid, "SELECT 1", {}, unexpected) == SubmitStatus::kNotRunning);

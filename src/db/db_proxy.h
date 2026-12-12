@@ -13,11 +13,10 @@ namespace game::db {
 struct DBProxyConfig {
     MysqlConfig mysql;
     size_t worker_count = 4;
-    size_t queue_capacity = 1024;  // 每个分片的上限，包含执行中及等待回调的任务
     uint32_t keepalive_sec = 30;   // 空闲探活间隔上限，0 表示关闭
 };
 
-enum class SubmitStatus { kAccepted, kNotRunning, kQueueFull, kInvalidArgument, kWrongThread };
+enum class SubmitStatus { kAccepted, kNotRunning, kInvalidArgument, kWrongThread };
 
 struct DBResult {
     bool ok = false;
@@ -30,6 +29,7 @@ struct DBResult {
 using DBCallback = std::function<void(DBResult)>;
 
 // 在逻辑主线程创建、提交、派发和销毁。每个分片由独立线程串行读写 MySQL。
+// 请求和回包队列不设任务数上限。Pending 统计已接收、尚未派发回调的任务。
 // 只有 kAccepted 会收到一次回调。回调运行在 Poll 或 Stop 的调用栈上。
 class DBProxy {
 public:
@@ -45,6 +45,7 @@ public:
                                             DBCallback callback);
     [[nodiscard]] SubmitStatus AsyncQuery(int64_t shard_key, SqlTemplate sql, SqlParams params,
                                           DBCallback callback);
+    // 一个分片任务内逐条自动提交，遇错停止，整组只回调一次。
     [[nodiscard]] SubmitStatus AsyncInsertRows(int64_t shard_key, std::vector<SqlStatement> inserts,
                                                DBCallback callback);
 
@@ -71,7 +72,6 @@ private:
 
     const std::thread::id owner_;
     State state_ = State::kStopped;
-    size_t capacity_ = 0;
     size_t pending_ = 0;
     std::vector<std::unique_ptr<Worker>> workers_;
     std::mutex completed_mutex_;
