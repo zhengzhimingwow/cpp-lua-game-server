@@ -1,0 +1,82 @@
+-- GameSvr 模块清单。依赖表示初始化顺序，运行期间的相互调用不形成启动依赖。
+-- 保护跨模块调用（包括协程恢复后的调用）。运行时双向调用只校验接口，不引入启动依赖环。
+local function exports(...)
+    local names = {...}
+    return function(mod)
+        for _, name in ipairs(names) do
+            assert(type(rawget(mod, name)) == "function", "missing required function " .. name)
+        end
+        return true
+    end
+end
+
+local function valid_config(mod)
+    for _, name in ipairs({"CONST", "FALLBACK_BOOSTS", "SPECIES", "LEVEL_EXP", "WEAPONS", "SKILLS", "PVE_STAGES"}) do
+        assert(type(rawget(mod, name)) == "table", "missing configuration " .. name)
+    end
+    return type(rawget(mod, "reload")) == "function"
+end
+
+-- 快照只由事件驱动。遗漏任一订阅都会让离线对手继续使用旧数据。
+local EVENT = require("gamesvr.events")
+local pvp_exports = exports("register_snapshot", "target_list", "pvp_challenge",
+    "battle_record_list", "get_battle_replay")
+local function valid_pvp(mod)
+    pvp_exports(mod)
+    for _, name in ipairs({EVENT.PLAYER_LOGIN, EVENT.LEVEL_CHANGE, EVENT.UPGRADE_CHOSEN}) do
+        assert(mod.events and mod.events[name], "missing defense snapshot listener " .. name)
+    end
+    return true
+end
+
+local function valid_handlers(mod)
+    for _, name in ipairs({"on_connect", "on_close"}) do
+        if type(rawget(mod, name)) ~= "function" then
+            cpp.log_error("[Protocol] Missing callback " .. name)
+            return false
+        end
+    end
+    for name in pairs(cpp.MessageId) do
+        if name:sub(1, 4) == "C2S_" and type(rawget(mod, name)) ~= "function" then
+            cpp.log_error("[Protocol] Missing handler " .. name)
+            return false
+        end
+    end
+    for name in next, mod do
+        if type(name) == "string" and name:sub(1, 4) == "C2S_" and not cpp.MessageId[name] then
+            cpp.log_error("[Protocol] Unknown handler " .. name)
+            return false
+        end
+    end
+    return true
+end
+
+return {
+    {name = "config.brawl_cfg", validate = valid_config},
+    {name = "common.async", validate = exports("run", "await", "session", "sleep",
+        "cancel_session", "shutdown", "pending")},
+    {name = "common.autosave", validate = exports("track", "update", "release", "flush",
+        "flush_owner", "begin_shutdown", "flush_all")},
+    {name = "gamesvr.player_base", player_key = "base", deps = {"common.autosave"},
+        validate = exports("new_row", "register", "find_by_account", "exists", "get", "on_player_load", "update")},
+    {name = "gamesvr.player_wallet", player_key = "wallet", deps = {"common.async", "common.autosave"},
+        validate = exports("new_row", "on_player_load", "get", "update")},
+    {name = "gamesvr.player_fighter", player_key = "fighter", deps = {"common.async", "common.autosave", "config.brawl_cfg"},
+        validate = exports("new_row", "on_player_load", "row", "get", "update")},
+    {name = "gamesvr.player_arsenal", player_key = "arsenal", deps = {"common.async", "config.brawl_cfg"},
+        validate = exports("new_init_rows", "on_player_load", "get", "has", "add")},
+    {name = "gamesvr.player", validate = exports("create", "load", "get", "flush", "logout", "on_day"), deps = {
+        "gamesvr.player_base", "gamesvr.player_wallet", "gamesvr.player_fighter", "gamesvr.player_arsenal",
+    }},
+    {name = "gamesvr.brawl_engine", deps = {"config.brawl_cfg"},
+        validate = exports("new_rng", "calc_stats", "roll_upgrade_options", "roll_stat_growth", "simulate")},
+    {name = "gamesvr.brawl", player_key = "brawl", deps = {"gamesvr.player", "gamesvr.brawl_engine"},
+        validate = exports("dev_login", "fighter_info", "pve_challenge", "choose_upgrade",
+            "sync_stamina", "make_rng_seed", "settle_battle_exp", "history_ids", "on_second")},
+    {name = "gamesvr.pvp", player_key = "pvp",
+        deps = {"gamesvr.player_base", "gamesvr.player_fighter", "gamesvr.player_arsenal", "gamesvr.brawl_engine"},
+        validate = valid_pvp},
+    {name = "gamesvr.handler", deps = {"gamesvr.brawl", "gamesvr.pvp"}, validate = valid_handlers},
+    {name = "gamesvr.monitor", deps = {"gamesvr.player"},
+        validate = exports("on_start", "snapshot", "dump", "on_minute", "on_shutdown")},
+}

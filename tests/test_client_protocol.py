@@ -220,6 +220,16 @@ def exercise(sock, reader, protoc, server, work):
         reload_echo(expression)
         check_error(1101, "ERROR_INTERNAL")
 
+    server.send_signal(signal.SIGUSR2)
+    deadline = time.monotonic() + 3
+    detail = "[Monitor][Message] scope=total id=1101 name=C2S_Echo count=9 errors=4 "
+    while time.monotonic() < deadline and detail not in server_logs(work):
+        time.sleep(0.01)
+    logs = server_logs(work)
+    assert detail in logs, logs
+    summary = next(line for line in logs.splitlines() if "[Monitor] scope=total " in line)
+    assert "sessions=1 online=0" in summary and "db_enabled=0 db_pending=0" in summary, summary
+
     # 在下一次模块加载时检查前 5 次成功和 4 次失败，不让统计检查本身计入 Echo。
     inspect_stats = """
     do

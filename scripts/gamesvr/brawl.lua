@@ -4,6 +4,8 @@
 -- ============================================================================
 
 local async = require("common.async")
+local Event = require("common.event")
+local EVENT = require("gamesvr.events")
 local cfg = require("config.brawl_cfg")
 local player = require("gamesvr.player")
 local PlayerBase = require("gamesvr.player_base")
@@ -13,7 +15,31 @@ local engine = require("gamesvr.brawl_engine")
 
 local M = {}
 
-G.State.brawl = G.State.brawl or { local_replay_seq = 0 }
+function M.on_init()
+    G.State.brawl = { seed_seq = 0, cleanup = {records = {}, replays = {}} }
+end
+
+-- 每张表至多一批在途。满批在下一秒继续，空闲或失败时一分钟后再查。
+function M.on_second()
+    if not cpp.db_enabled then return end
+    local now = cpp.steady_ms()
+    for kind, job in pairs(G.State.brawl.cleanup) do
+        if not job.pending and now >= (job.next_at or 0) then
+            job.pending = true
+            local function finish(ok, result, more)
+                job.pending = nil
+                job.next_at = cpp.steady_ms() + (more and 0 or 60000)
+                if not ok then
+                    cpp.log_warn(("[History] cleanup %s failed: %s"):format(kind, result))
+                elseif result > 0 then
+                    cpp.log_info(("[History] cleanup %s deleted=%d"):format(kind, result))
+                end
+            end
+            local accepted, reason = cpp.db_prune_battle_history(kind, finish)
+            if not accepted then finish(false, reason) end
+        end
+    end
+end
 
 local function utf8_len_valid(str, max_chars)
     if type(str) ~= "string" or #str == 0 then return false end
@@ -23,24 +49,23 @@ end
 
 local function make_rng_seed(uid, now)
     local b = G.State.brawl
-    b.local_replay_seq = (b.local_replay_seq or 0) + 1
+    b.seed_seq = b.seed_seq + 1
     local ms = cpp.now_ms and cpp.now_ms() or (now * 1000)
-    return (uid * 1315423911) ~ (ms << 13) ~ (b.local_replay_seq * 2654435761)
+    return (uid * 1315423911) ~ (ms << 13) ~ (b.seed_seq * 2654435761)
 end
 
 M.make_rng_seed = make_rng_seed
 
-local function alloc_replay_id(server_id)
-    if cpp.db_enabled and cpp.next_id then
-        local id, err = cpp.next_id(server_id, "battle")
-        if id then return id end
-        if err == "not_prepared" or err == "exhausted" then
-            cpp.prepare_ids(server_id, "battle")
-        end
+-- PVE 和 PvP 共用两张表。号段未就绪时不能把进程内序号写入持久化主键。
+function M.history_ids(server_id, two_sides)
+    local replay = cpp.next_id(server_id, "battle")
+    local attacker = cpp.next_id(server_id, "record")
+    local defender = two_sides and cpp.next_id(server_id, "record")
+    if not replay or not attacker or (two_sides and not defender) then
+        cpp.log_warn(("[History] IDs unavailable server=%d"):format(server_id))
+        return nil
     end
-    local b = G.State.brawl
-    b.local_replay_seq = (b.local_replay_seq or 0) + 1
-    return (server_id or 1) * 1000000000000 + b.local_replay_seq
+    return replay, attacker, defender
 end
 
 -- 体力懒恢复计算（如有恢复同步写回 autosave 脏标记）
@@ -153,6 +178,8 @@ function M.dev_login(sess, req, conn_id)
     end
 
     local started = async.run(conn_id, function()
+        cpp.prepare_ids(req.server_id, "battle")
+        cpp.prepare_ids(req.server_id, "record")
         local uid = PlayerBase.find_by_account(req.server_id, req.account)
         local is_new = false
         if not uid then
@@ -178,8 +205,9 @@ function M.dev_login(sess, req, conn_id)
             return
         end
 
-        local profile = M.build_profile(uid, cpp.now_sec())
-        require("gamesvr.pvp").publish_snapshot(uid, cpp.now_sec())
+        local now = cpp.now_sec()
+        local profile = M.build_profile(uid, now)
+        Event.emit(EVENT.PLAYER_LOGIN, uid, is_new, now)
         cpp.send_proto(conn_id, "S2C_DevLogin", {
             is_new_user = is_new,
             profile = profile,
@@ -197,7 +225,7 @@ function M.fighter_info(sess)
     return "S2C_FighterInfo", { profile = M.build_profile(uid, cpp.now_sec()) }
 end
 
--- 共享战斗经验、连升多级、体力回满、三选一盲盒生成与防守快照刷新（PVE / PvP 共用）
+-- 共享战斗经验、连升多级、体力回满与三选一盲盒生成（PVE / PvP 共用）
 function M.settle_battle_exp(uid, exp_gained, new_stamina, new_stamina_ts, now, rng, extra_fighter_changes, first_clear)
     local f = assert(PlayerFighter.row(uid))
     local a = assert(PlayerArsenal.get(uid))
@@ -257,7 +285,8 @@ function M.settle_battle_exp(uid, exp_gained, new_stamina, new_stamina_ts, now, 
     PlayerBase.update(uid, { level = level, exp = exp })
     local profile = M.build_profile(uid, now)
     if level > level_before then
-        require("gamesvr.pvp").publish_snapshot(uid, now)
+        -- 单次结算可能连升多级，只通知一次最终结果。
+        Event.emit(EVENT.LEVEL_CHANGE, uid, level_before, level, now)
     end
 
     local reward = {
@@ -270,15 +299,35 @@ function M.settle_battle_exp(uid, exp_gained, new_stamina, new_stamina_ts, now, 
     return reward, profile
 end
 
+local function save_pve(uid, record_id, replay, power)
+    local boss = replay.defender
+    local won = replay.winner_side == 1
+    local replay_id = replay.replay_id
+    local function done(ok, _, reason)
+        if not ok then
+            cpp.log_error(("[History] PVE uid=%d replay=%d failed: %s"):format(uid, replay_id, reason))
+        end
+    end
+    local accepted, reason = cpp.db_insert_battle_record({
+        record_id = record_id, owner_uid = uid, replay_id = replay_id, replay = replay,
+        battle_type = replay.battle_type, is_attacker = 1, opponent_uid = 0,
+        opponent_name = boss.name, opponent_species_id = boss.species_id,
+        opponent_level = boss.level, opponent_power = power, is_win = won and 1 or 0,
+        can_revenge = 0, revenge_expire_at = 0, created_at = replay.timestamp,
+        summary_text = ("第%d关 · %s%s"):format(boss.npc_stage_id, won and "击败" or "败给", boss.name),
+    }, done)
+    if not accepted then done(false, nil, reason) end
+end
+
 -- C2S_PveChallenge（同步演算战斗并立即返回战报；若存在未选升级盲盒则强制拒绝）
 function M.pve_challenge(sess, req)
     local uid = sess.user_id
     if not uid then return cpp.ErrorCode.ERROR_NOT_LOGGED_IN end
-    local p = G.State.players[uid]
+    local p = player.get(uid)
     local f = PlayerFighter.row(uid)
     local a = PlayerArsenal.get(uid)
     if not p or not f or not a then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-    if p.upgrade_in_flight or p.pvp_in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+    if p.modules.brawl.upgrade_in_flight or p.modules.pvp.in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
 
     -- 强制先选完升级盲盒才能开启下一场战斗
     if cfg.CONST.FORCE_PICK_BEFORE_BATTLE and f.pending_pick_cnt > 0 then
@@ -301,6 +350,8 @@ function M.pve_challenge(sess, req)
     local new_stamina_ts = (stamina >= cfg.CONST.STAMINA_MAX) and now or f.stamina_updated_at
 
     local server_id = PlayerBase.get(uid, "server_id") or 1
+    local replay_id, record_id = M.history_ids(server_id)
+    if not replay_id then return cpp.ErrorCode.ERROR_INTERNAL end
     local seed = make_rng_seed(uid, now)
     local rng = engine.new_rng(seed)
 
@@ -332,7 +383,7 @@ function M.pve_challenge(sess, req)
     }
 
     local replay = engine.simulate(attacker_spec, defender_spec, {
-        replay_id = alloc_replay_id(server_id),
+        replay_id = replay_id,
         battle_type = 1,
         timestamp = now,
         seed = seed,
@@ -343,6 +394,9 @@ function M.pve_challenge(sess, req)
     local exp_gained = won and (stage.win_exp + (first_clear and stage.first_clear_exp or 0)) or stage.lose_exp
     local extra = first_clear and { pve_max_cleared = stage.stage_id } or nil
     local reward, profile = M.settle_battle_exp(uid, exp_gained, new_stamina, new_stamina_ts, now, rng, extra, first_clear)
+    Event.emit(EVENT.PVE_SETTLED, uid, stage.stage_id, replay.replay_id, won, first_clear, now)
+    local _, power = engine.calc_stats(defender_spec, stage.weapons, stage.skills)
+    save_pve(uid, record_id, replay, power)
 
     return "S2C_PveChallenge", {
         replay = replay,
@@ -353,7 +407,7 @@ end
 
 local upgrade_guard = {
     __close = function(g)
-        g.player.upgrade_in_flight = nil
+        g.data.upgrade_in_flight = nil
     end,
 }
 
@@ -361,11 +415,11 @@ local upgrade_guard = {
 function M.choose_upgrade(sess, req, conn_id)
     local uid = sess.user_id
     if not uid then return cpp.ErrorCode.ERROR_NOT_LOGGED_IN end
-    local p = G.State.players[uid]
+    local p = player.get(uid)
     local f = PlayerFighter.row(uid)
     local a = PlayerArsenal.get(uid)
     if not p or not f or not a then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-    if p.upgrade_in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+    if p.modules.brawl.upgrade_in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
     if f.pending_pick_cnt <= 0 then return cpp.ErrorCode.ERROR_NO_PENDING_PICK end
 
     local chosen_id = req.chosen_id
@@ -410,7 +464,7 @@ function M.choose_upgrade(sess, req, conn_id)
 
         PlayerFighter.update(uid, changes)
         local prof = M.build_profile(uid, now)
-        require("gamesvr.pvp").publish_snapshot(uid, now)
+        Event.emit(EVENT.UPGRADE_CHOSEN, uid, chosen_id, now)
         return prof
     end
 
@@ -423,8 +477,8 @@ function M.choose_upgrade(sess, req, conn_id)
 
     -- 武器或技能领悟需先异步 INSERT d_user_arsenal 确认落库，再扣减待选次数。
     local started = async.run(conn_id, function()
-        p.upgrade_in_flight = true
-        local guard <close> = setmetatable({ player = p }, upgrade_guard)
+        p.modules.brawl.upgrade_in_flight = true
+        local guard <close> = setmetatable({ data = p.modules.brawl }, upgrade_guard)
         local now = cpp.now_sec()
         local ok = PlayerArsenal.add(uid, chosen_id, entry_type, now)
         if not ok then
@@ -433,7 +487,7 @@ function M.choose_upgrade(sess, req, conn_id)
             end
             return
         end
-        if G.State.players[uid] ~= p or not p.conn_id then return end
+        if player.get(uid) ~= p or not p.conn_id then return end
         local profile = finalize_choice(now)
         if not profile then
             send_error(conn_id, cpp.MessageId.C2S_ChooseUpgrade, cpp.ErrorCode.ERROR_INTERNAL)

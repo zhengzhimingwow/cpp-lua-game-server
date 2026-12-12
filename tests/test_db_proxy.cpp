@@ -93,12 +93,14 @@ void CheckShards(DBProxy& db, MysqlConn& control) {
         order.push_back(0);
     }) == kAccepted);
     CHECK(db.Pending() == 4 && db.Poll(0) == 0);
+    CHECK(db.PeakPending() == 4 && db.PendingByWorker() == std::vector<size_t>({1, 3}));
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (order.empty()) {
         CHECK(std::chrono::steady_clock::now() < deadline);
         if (!db.Poll(1)) std::this_thread::sleep_for(1ms);
     }
     CHECK(order.size() == 1 && order.front() == 0);
+    CHECK(db.PeakPending() == 4 && db.PendingByWorker() == std::vector<size_t>({0, 3}));
     CHECK(control.Query("SELECT RELEASE_LOCK(?)", {name}, result));
     CHECK(result.rows.at(0).at(0) == "1");
     Drain(db);
@@ -275,6 +277,7 @@ int main() {
     CHECK(db.AsyncQuery(kUid, "SELECT 1", {}, unexpected) == SubmitStatus::kNotRunning);
     db.Stop();
     CHECK(db.Start(cfg));
+    CHECK(db.PeakPending() == 0 && db.PendingByWorker() == std::vector<size_t>({0, 0}));
     bool done = false;
     CHECK(db.AsyncQuery(kUid, "SELECT 1", {}, [&](DBResult r) { done = r.ok; }) == kAccepted);
     db.Stop();

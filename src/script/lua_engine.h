@@ -11,10 +11,13 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 struct lua_State;
 
 namespace game::db {
+class ConfigManager;
+struct ConfigSnapshot;
 class DBProxy;
 struct DBResult;
 namespace generated { struct DUser; }
@@ -52,13 +55,19 @@ public:
 
     // 自然时钟整点回调转发给 Lua
     void OnClockEvent(const char* lua_func_name, const game::core::DateTime& dt);
+    void OnMonitor();
 
-    // 主线程停服期间仍允许提交存盘，返回尚未确认的记录数，脚本错误返回 -1。
+    // 每次初始化只通知一次，重复调用返回首次结果。Shutdown 也会补发未执行的通知。
     bool OnShutdown();
+    // 主线程停服期间仍允许提交存盘，返回尚未确认的记录数，脚本错误返回 -1。
     int FlushRecords();
 
-    // 供外部/运维调用触发指定模块热更新
+    // 整批交给 Lua 校验、排序和发布，单模块入口使用同一流程。
+    bool ReloadModules(const std::vector<std::string>& names);
     bool ReloadModule(const std::string& mod_name);
+    // 在主循环派发 DB 回包后检查配置批次，发布过程中不让出主线程。
+    void TickConfig(bool reload);
+    std::shared_ptr<const game::db::ConfigSnapshot> Config() const;
 
     lua_State* State() const { return L_; }
 
@@ -66,6 +75,7 @@ private:
     void RegisterCppModule();
     bool PushGlobalFunc(const char* name);
     bool ProtectedCall(int nargs, int nresults, const char* context);
+    bool CallLifecycle(const char* name);
     // 协程与主线程共享 Registry，但各自使用独立的 Lua 栈。
     static void PushDateTimeTable(lua_State* L, const game::core::DateTime& dt);
     void ReleaseTimerRef(lua_State* L, game::core::TimerId id);
@@ -76,12 +86,16 @@ private:
     static int L_LogWarn(lua_State* L);
     static int L_LogError(lua_State* L);
     static int L_LogAudit(lua_State* L);
+    static int L_CallSync(lua_State* L);
     static int L_SendProto(lua_State* L);
     static int L_MessageStats(lua_State* L);
+    static int L_TakeMessageWindow(lua_State* L);
+    static int L_DbStats(lua_State* L);
     static int L_Close(lua_State* L);
     static int L_NowSec(lua_State* L);
     static int L_NowMs(lua_State* L);
     static int L_SteadyMs(lua_State* L);
+    static int L_SteadyUs(lua_State* L);
     static int L_GetDateTime(lua_State* L);
     static int L_GetDateInt(lua_State* L);
     static int L_IsSameDay(lua_State* L);
@@ -89,6 +103,8 @@ private:
     static int L_AddTimerOnce(lua_State* L);
     static int L_AddTimerRepeat(lua_State* L);
     static int L_CancelTimer(lua_State* L);
+    static int L_ConfigTables(lua_State* L);
+    static int L_ConfigVersion(lua_State* L);
     static int L_DbInsertUser(lua_State* L);
     static int L_DbLoadArsenal(lua_State* L);
     static int L_DbInsertArsenal(lua_State* L);
@@ -98,6 +114,7 @@ private:
     static int L_DbLoadBattleRecords(lua_State* L);
     static int L_DbInsertBattleReplay(lua_State* L);
     static int L_DbLoadBattleReplay(lua_State* L);
+    static int L_DbPruneBattleHistory(lua_State* L);
     static int L_SnapshotTables(lua_State* L);
     static int L_DbLoadRecord(lua_State* L);
     static int L_DbSaveRecord(lua_State* L);
@@ -121,9 +138,12 @@ private:
     static LuaEngine* FromLua(lua_State* L);
 
     lua_State* L_ = nullptr;
+    bool shutdown_pending_ = false;
+    bool shutdown_ok_ = true;
     game::net::WsServer* ws_server_ = nullptr;
     game::core::TimerManager* timers_ = nullptr;
     std::shared_ptr<Protocol> protocol_;
+    std::shared_ptr<game::db::ConfigManager> configs_;
     std::shared_ptr<Database> db_;
     std::unordered_map<std::string, game::db::SnapshotPlan> snapshot_tables_;
     std::unordered_map<game::core::TimerId, int> timer_refs_;

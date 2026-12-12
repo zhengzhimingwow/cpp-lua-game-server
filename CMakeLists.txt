@@ -93,6 +93,14 @@ function(generate_db_rows input output)
 endfunction()
 generate_db_rows(sql/init.sql tables.gen.h --registry)
 generate_db_rows(tests/autosave_fixture.sql test_tables.gen.h)
+add_custom_command(
+    OUTPUT "${GENERATED_DIR}/db/config_seed.gen.h"
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_config_seed.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/sql/init.sql" "${CMAKE_CURRENT_SOURCE_DIR}/sql/cfg_seed.sql"
+            "${GENERATED_DIR}/db/config_seed.gen.h"
+    DEPENDS tools/generate_config_seed.py tools/generate_tables.py sql/init.sql sql/cfg_seed.sql
+    COMMENT "Generating offline configuration from cfg_seed.sql"
+    VERBATIM)
 
 # 客户端、内部 gRPC 和测试协议隔离。一次生成同组文件，修改 import 也会重建。
 function(generate_proto_library target root prefix)
@@ -131,17 +139,20 @@ generate_proto_library(client_proto "${CMAKE_CURRENT_SOURCE_DIR}/proto" client $
 # 底座静态库 game_base（主程序与测试共用）
 add_library(game_base STATIC
     "${GENERATED_DIR}/db/tables.gen.h"
+    "${GENERATED_DIR}/db/config_seed.gen.h"
     src/core/time_util.cpp
     src/core/logger.cpp
     src/core/timer.cpp
     src/core/app.cpp
     src/net/ws_server.cpp
     src/script/lua_engine.cpp
+    src/script/lua_config.cpp
     src/script/lua_protocol.cpp
     src/script/lua_protobuf.cpp
     src/script/lua_db.cpp
     src/db/mysql_conn.cpp
     src/db/db_proxy.cpp
+    src/db/config_manager.cpp
     src/db/snapshot_table.cpp
     src/idgen/id_allocator.cpp
 )
@@ -175,12 +186,42 @@ target_compile_definitions(test_persistence PRIVATE
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_config_table tests/test_config_table.cpp)
+    target_link_libraries(test_config_table PRIVATE game_base)
+    add_test(NAME config_table COMMAND test_config_table)
+    add_test(NAME generate_tables
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_generate_tables.py")
+    option(GAME_TEST_MYSQL_CONFIG "Run configuration integration tests with a temporary local mysqld" OFF)
+    if(GAME_TEST_MYSQL_CONFIG)
+        add_test(NAME game_config
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_game_config.py"
+                    "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
+        set_tests_properties(game_config PROPERTIES TIMEOUT 120)
+    endif()
     add_executable(test_async tests/test_async.cpp)
     target_link_libraries(test_async PRIVATE game_base)
     target_compile_definitions(test_async PRIVATE
         SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
         TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
     add_test(NAME lua_async COMMAND test_async)
+
+    add_executable(test_module_manager tests/test_module_manager.cpp)
+    target_link_libraries(test_module_manager PRIVATE game_base)
+    target_compile_definitions(test_module_manager PRIVATE
+        SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
+        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    add_test(NAME module_manager COMMAND test_module_manager)
+    add_test(NAME lua_event COMMAND test_module_manager --events)
+    add_test(NAME player_modules COMMAND test_module_manager --players)
+    add_test(NAME monitor COMMAND test_module_manager --monitor)
+    add_test(NAME module_lifecycle
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_module_lifecycle.py"
+                "$<TARGET_FILE:game_server>")
+    set_tests_properties(module_lifecycle PROPERTIES TIMEOUT 25)
+    add_test(NAME lua_hot_reload
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hot_reload.py"
+                "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
+    set_tests_properties(lua_hot_reload PROPERTIES TIMEOUT 30)
 
     add_executable(test_brawl tests/test_brawl.cpp)
     target_link_libraries(test_brawl PRIVATE game_base)

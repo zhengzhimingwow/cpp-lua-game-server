@@ -1,6 +1,6 @@
 # 玩家数据设计与维护
 
-**2026-12-12 · 当前实现**　一个 GameSvr 管理当前业务库。`d_user` 保存全服常驻基础资料和进度，`d_user_wallet` 保存登录时加载的普通金币。每个 UID 的基础行只有一份。创角先写基础行再写钱包，逐条自动提交。在线变更按表分别存盘。
+**2026-12-13 · 当前实现**　每个 UID 有一个常驻对象，持有基础资料和离线防守快照。每次登录创建一个在线对象 `p`，通过 `p.resident` 引用常驻对象，通过 `p.modules` 持有本次登录的模块数据。模块代码由全服共享。断线后先关闭访问，所有脏记录确认后再释放本次登录的数据。
 
 | 维护任务 | 先读这里 | 代码入口 |
 | --- | --- | --- |
@@ -8,6 +8,7 @@
 | 查玩家、改等级或金币 | [模块接口](#2-模块接口) | [基础资料](../scripts/gamesvr/player_base.lua) · [钱包](../scripts/gamesvr/player_wallet.lua) |
 | 接入养成、战力和离线防守 | [属性与战力计算设计](ATTRIBUTE_DESIGN.md) | 方案已定，尚未实现 |
 | 多个玩法消耗同一余额 | [共享道具扣减和恢复](SHARED_ITEM_DESIGN.md) | 需新增专用事务，不能沿用普通延迟存盘 |
+| 增加玩家模块、注册回调 | [玩家模块管理器](#玩家模块管理器) | [模块清单](../scripts/gamesvr/modules.lua) · [派发实现](../scripts/common/player_modules.lua) |
 | 修改登录、重登或停服逻辑 | [玩家生命周期](#3-玩家生命周期) | [玩家管理](../scripts/gamesvr/player.lua) · [进程入口](../src/main.cpp) |
 | 追查进度回退、存盘失败 | [一致性与故障处理](#4-一致性与故障处理) | [自动存盘](../scripts/common/autosave.lua) · [异步队列](../src/db/db_proxy.cpp) |
 | 增加字段、接入新表 | [扩展步骤](#5-扩展步骤) | [表结构生成器](../tools/generate_tables.py) · [存储模板](../src/db/table_store.h) |
@@ -24,7 +25,7 @@
 | 评估过的做法 | 能解决什么 | 代价与选择 |
 | --- | --- | --- |
 | 启服加载所有玩家的全部数据 | 离线查询可以直接读内存 | 背包、养成明细和历史记录都随注册量增长，拖长启服时间。只常驻离线玩法需要的数据 |
-| 所有数据随登录加载、下线释放 | 内存主要取决于在线人数 | 查离线对手要额外读库。基础资料和将来的防守快照需要独立于连接存在 |
+| 所有数据随登录加载、下线释放 | 内存主要取决于在线人数 | 查离线对手要额外读库。基础资料和防守快照需要独立于连接存在 |
 | 按实际使用时机加载 | 兼顾离线查询、首屏红点和详情成本 | 需要明确每张表的所有者、加载完成条件和释放时机。当前采用此方案 |
 
 ### 按数据生命周期拆表
@@ -34,8 +35,8 @@
 | 判断 | 如何处理 | 现状 |
 | --- | --- | --- |
 | 玩家离线时，其他玩家或系统仍要读取吗？ | 启服加载并常驻。分页限制单次回包大小，最终内存仍随总人数增长 | `d_user` 已实现。展示战力与防守快照见[数据归属](ATTRIBUTE_DESIGN.md#1-数据归属) |
-| 本人登录时需要它来结算、判断红点或参与其他计算吗？ | 完成登录前加载必要字段，下线保存确认后释放 | 钱包已实现。金币可参与升级条件判断，英雄、装备、任务和红点逻辑尚未接入 |
-| 只有打开页面才使用吗？ | 首次访问时读取，必要时分页 | 历史战报、邮件正文属于规划 |
+| 本人登录时需要它来结算、判断红点或参与其他计算吗？ | 完成登录前加载必要字段，下线保存确认后释放 | 已接入钱包、斗士和武库 |
+| 只有打开页面才使用吗？ | 首次访问时读取，必要时分页 | 历史战报按需读取，邮件正文属于规划 |
 
 **同一功能内也可以分开处理。** 例如，邮件红点需要未读数或待领附件数。只要摘要能随收信、领取和过期同步更新，登录时读取摘要就足够。如果还没有可靠的摘要，就先加载足以准确判断红点的记录。服务器完成计算和向客户端下发详情是两个独立时机。
 
@@ -44,19 +45,20 @@
 1. **先解决重复数据。** 如果启服和登录各保存一份等级，在线玩家从 50 级升到 51 级时，其他人可能仍看到 50 级。现在登录直接引用常驻行，重登也不会重新读库覆盖这份数据。
 2. **再解决不同的释放时机。** 曾考虑在同一行里分两次查询不同列。现有 `autosave.track` 按“表名和完整主键”去重，同一行只能跟踪一次。分列加载还需自行合并字段、保留未确认版本、下线时只释放部分数据。把金币移到独立表后，两行各自跟踪，共用一个下线分组。
 3. **最后明确写入入口。** 拆表初期曾保留 `player.update`，根据字段名把一次调用分发到两张表。将来两张表都有 `level` 时，字段名无法表明意图，而且一次调用容易让调用者误以为两次存盘会同时成功。开发阶段已移除这一入口，由调用方明确选择模块。
-4. **由业务判断创角是否完成。** 两条 INSERT 共用一个队列任务，先写基础行以检查区服内账号唯一性，再写钱包。每条语句独立提交，两行均确认成功才向业务返回 UID。任一步失败都停止后续写入，之前已提交的行保留。
+4. **由业务判断创角是否完成。** 创角的 INSERT 共用一个队列任务，先写基础行以检查区服内账号唯一性，再写钱包、斗士和初始武库。每条语句独立提交，全部确认成功才向业务返回 UID。任一步失败都停止后续写入，之前已提交的行保留。
 
 ## 2. 模块接口
 
-[玩家管理模块](../scripts/gamesvr/player.lua) 负责创角、登录、主动存盘和下线。读取接口返回单个字段，调用方无需持有数据库行或存盘句柄。当前还没有客户端登录协议和账号鉴权。实际接入协议时，先验证账号与角色归属，在 `async.run(conn_id, fn)` 绑定的任务内调用 `player.load(uid)`。连接身份由[协程调度器](../scripts/common/async.lua)提供。
+[玩家管理模块](../scripts/gamesvr/player.lua) 负责创角、登录、主动存盘和下线。读取接口返回单个字段，调用方无需持有数据库行或存盘句柄。当前使用开发登录。接入正式鉴权后，先验证账号与角色归属，在 `async.run(conn_id, fn)` 绑定的任务内调用 `player.load(uid)`。连接身份由[协程调度器](../scripts/common/async.lua)提供。
 
 | 调用 | 何时可用 | 失败时的行为 |
 | --- | --- | --- |
-| `player.create(sid, account, name, timeout_ms)` | 协程内等待基础行和钱包按顺序写入 | 失败返回 `false, reason, errno`，超时后先核对结果 |
-| `player.load(uid, timeout_ms)` | 连接任务内等待钱包并绑定当前会话 | 返回 `false, reason`，数据库错误另附错误号。断线时关闭等待中的协程 |
+| `player.create(sid, account, name, species_id, timeout_ms)` | 协程内等待全部创角行按顺序写入 | 失败返回 `false, reason, errno`，超时后先核对结果 |
+| `player.load(uid, timeout_ms)` | 连接任务内加载玩家模块并绑定当前会话 | 返回 `false, reason`，数据库错误另附错误号。断线时关闭等待中的协程 |
+| `player.get(uid)` | 仅已完成加载且连接仍绑定时返回在线对象 | 加载中、下线存盘中或离线返回 `nil, "offline"` |
 | `PlayerBase.exists(uid)`、`PlayerBase.get(uid, "level")` | 基础行已发布即可查询，离线仍可读 | 未找到角色时分别返回 `false`、`nil, "not_found"` |
 | `PlayerWallet.get(uid, "gold")` | 登录完成到连接解绑之间 | 离线或仍在加载时返回 `nil, "offline"` |
-| `PlayerBase.update(uid, changes)` | 在线，当前可改 `level`、`exp` | 传入金币、只读字段或类型错误时返回 `false, "invalid_fields"` |
+| `PlayerBase.update(uid, changes)` | 在线，可改等级、经验、展示战力和版本 | 传入金币、只读字段或类型错误时返回 `false, "invalid_fields"` |
 | `PlayerWallet.update(uid, changes)` | 在线，当前可改 `gold` | 传入等级、经验等字段时整次拒绝 |
 | `player.flush(uid)` | 主动提交玩家分组中所有脏记录 | `clean` 表示无待写数据。`in_flight` 表示有行正在保存，同组其他脏行仍会尝试入队 |
 
@@ -78,27 +80,62 @@ end
 
 ## 3. 玩家生命周期
 
-以新角色为例，创角依次写入 1 级的基础行和 0 金币的钱包。首次登录复用这份基础资料，只从数据库取钱包。升到 2 级时，离线查询使用的那份基础行也已经是 2 级。此时断线，服务端先完成存盘，再释放在线对象。之后仍能查到等级，金币要等下一次登录读回。整个过程没有第二份需要同步的等级。
+以新角色为例，创角依次写入 1 级的基础行和 0 金币的钱包。首次登录复用这份基础资料，从数据库读取钱包、斗士和武库。升到 2 级时，离线查询使用的那份基础行也已经是 2 级。此时断线，服务端先完成存盘，再释放在线对象。之后仍能查到等级，金币要等下一次登录读回。整个过程没有第二份需要同步的等级。
+
+### 玩家模块管理器
+
+[模块清单](../scripts/gamesvr/modules.lua)中声明唯一的 `player_key` 即可接入[玩家模块管理器](../scripts/common/player_modules.lua)。沿用全局模块依赖顺序，清单未登记键的模块不会分配玩家数据。当前有 `base`、`wallet`、`fighter`、`arsenal`、`brawl`、`pvp` 六项。每次登录分别为每一项分配普通表，传给回调的 `data` 就是 `p.modules[player_key]`。
+
+| 回调 | 时机与约束 |
+| --- | --- |
+| `on_player_load(p, data, timeout_ms)` | 依赖正序，允许通过 `async.await` 等待。加载前已占用 UID，此时在线查询不可见。只读取、校验和挂接数据。返回 `false, reason, errno` 或异常终止登录 |
+| `on_player_day(p, data, today, previous)` | 绑定后、登录通知前检查本地日期，在线时由自然日时钟触发。日期为 YYYYMMDD 整数。进程内首次登录的 `previous` 为 `nil`，同日重登不重发，离线跨多天只通知当前日期一次 |
+| `on_player_login(p, data)` | 全部模块加载成功且已绑定，依赖正序。随后开发登录流程生成面板并发送 `PLAYER_LOGIN` 业务事件 |
+| `on_player_logout(p, data, reason)` | 取消会话任务并解绑后、存盘释放前逆序执行。用参数清理本次登录的资源，在线查询已不可用 |
+| `on_player_release(p, data)` | 分组存盘确认后逆序执行，每个回调结束移除对应数据。加载失败、超时或取消也会清理已进入的模块，包括失败项 |
+
+只有加载回调允许等待和拒绝登录。其他回调同步执行，返回值忽略，异常单独记录并继续。停服期间全局模块可能已执行 `on_shutdown`，玩家清理回调仍须能运行。热更沿用原模块根表和在线数据，后续通知查找新函数。清单、键名或数据布局改变需重启。
+
+**数据归属。** `p.modules.base.record.row` 直接引用 `p.resident.base`。防守快照放在 `p.resident.defense`，匹配索引只按区服引用有快照的常驻对象。`p.resident.pvp_daily` 保存当日对各对手的次数，同日断线重登保留。日期标记和每日次数仅在本进程有效，重启后重新开始，不能用来判断持久化奖励是否已发。对手列表、刷新冷却、选卡和战斗锁随本次登录对象释放。
+
+例如新增一个仅在线期间使用的模块。在清单中加入 `{name = "gamesvr.preview", player_key = "preview", deps = {"gamesvr.player_base"}}`，然后提供 `scripts/gamesvr/preview.lua`。
+
+```lua
+local M = {}
+
+function M.on_player_load(p, data)
+    data.level_at_login = p.resident.base.level
+    data.items = {}
+end
+
+function M.on_player_logout(p, data, reason)
+    cpp.log_info(("preview uid=%d items=%d"):format(p.user_id, #data.items))
+end
+
+return M
+```
+
+模块内存放代码，按 UID 访问时用 `require("common.player_modules").get(uid, "preview")` 获取当前数据。跨等待点复用引用前，重新查询并核对仍是同一个对象。需要存盘的单主键必需行可参考[钱包](../scripts/gamesvr/player_wallet.lua)的 `load_record`，多行数据按[扩展步骤](#接入新的玩家表)逐条挂接。新增持久化表仍需准备创角、读写和历史数据迁移。
 
 ### 启服与创角如何共用一份基础行
 
 - **启服**　[LuaEngine::PreloadUsers](../src/script/lua_db.cpp) 在默认入口启用数据库后检查金币列位置，从游标 0 开始按 `user_id > 上一页末尾 UID` 升序读取，每页 512 行。逐行解码并发布，全部成功后才开始监听 WebSocket 连接。`GAME_SERVER_IDS` 只预热号段，当前不会按区服过滤常驻行。
-- **创角**　两个模块各自提供 `new_row`。Lua 调用 `cpp.db_insert_user(base, wallet, callback)`，C++ 分配同一个 UID，经 [CreatePlayer](../src/db/user_store.h) 和 [MysqlConn::InsertRows](../src/db/mysql_conn.cpp) 逐条自动提交。只有两行均写入成功才发布常驻资料，随后回调业务。
-- **部分写入**　钱包写入失败时，基础行已经占用区服内的账号，本次不会把该行加入常驻索引。下次启服仍会加载它，若钱包缺失则登录返回 `wallet_missing`。遇到 `[Player] Create unconfirmed` 时按日志中的 UID 核对两张表。若只有超时信息，先按区服和账号查 UID。不要盲目重试创角或用默认余额覆盖已有钱包。
+- **创角**　Lua 调用 `cpp.db_insert_user(base, wallet, fighter, arsenal, callback)`，C++ 分配同一个 UID，经 [CreatePlayer](../src/db/user_store.h) 和 [MysqlConn::InsertRows](../src/db/mysql_conn.cpp) 逐条自动提交。只有全部写入成功才发布常驻资料，随后回调业务。
+- **部分写入**　钱包写入失败时，基础行已经占用区服内的账号，本次不会把该行加入常驻索引。下次启服仍会加载它，若钱包缺失则登录返回 `wallet_missing`。遇到 `[Player] Create unconfirmed` 时按日志中的 UID 核对全部创角表。若只有超时信息，先按区服和账号查 UID。不要盲目重试创角或用默认余额覆盖已有钱包。
 - **共同入口**　两条路径都通过 [OnUserBase](../scripts/main.lua) 调用 `PlayerBase.register`。遇到重复 UID 会报错，防止新行覆盖正在使用的常驻行。此时没有为离线玩家创建钱包对象、自动存盘句柄或定时器。
 
 ### 为什么断线后不能立即释放 UID
 
 ```mermaid
 stateDiagram-v2
-    state "仅基础资料常驻" as Resident
-    state "读取钱包" as Loading
+    state "仅常驻对象" as Resident
+    state "加载玩家模块" as Loading
     state "在线" as Online
     state "下线保存中" as Closing
     [*] --> Resident : 启服加载或创角提交
-    Resident --> Loading : 占用 UID，提交钱包查询
+    Resident --> Loading : 占用 UID，依序加载
     Loading --> Resident : 断线、超时、查询失败或挂接失败
-    Loading --> Online : 会话仍有效，两行挂接完成
+    Loading --> Online : 会话仍有效，全部模块就绪
     Online --> Closing : 解绑连接，冻结更新
     Closing --> Closing : 等待写入、读回核对或重试
     Closing --> Resident : 全部确认，释放在线对象
@@ -107,8 +144,8 @@ stateDiagram-v2
 | 阶段 | 主线程维护的关系 | 为何需要这一步 |
 | --- | --- | --- |
 | 加载中 | `G.State.loading[uid] == sess`，`sess.loading == uid` | 读库回调同时核对占位和连接对应的会话对象。旧连接断开后，迟到回包不能绑定到新会话 |
-| 挂接 | 新建本次登录对象 `p`。先挂基础行，再挂钱包，两次 `track` 的 owner 都是 `p` | 钱包缺行返回 `wallet_missing`，已挂接的干净记录随组释放。仅两次都成功才写入 `G.State.players[uid]` |
-| 在线 | `p.base_record.row == G.State.player_base[uid]`，`p.wallet_record.row` 只属于本次登录 | 两张表使用同一个 UID 分片，各自持有脏字段、定时器和待确认快照 |
+| 挂接 | 新建本次登录对象 `p`。依次挂接基础行、钱包和斗士，`track` 的 owner 都是 `p` | 钱包缺行返回 `wallet_missing`，已挂接的干净记录随组释放。武库加载及其余模块初始化也成功后才写入 `G.State.players[uid]` |
+| 在线 | `p.resident == G.State.residents[uid]`，`p.modules.wallet.record.row` 只属于本次登录 | 各存盘表使用同一个 UID 分片，各自持有脏字段、定时器和待确认快照 |
 | 下线保存中 | 清空 `p.conn_id` 和 `sess.user_id`，保留 `G.State.players[uid] == p` | 解绑后立即拒绝读钱包及写操作。若此时允许重登，新会话可能读到还没保存的旧余额 |
 | 释放完成 | `autosave.release` 的回调核对对象身份，再移除在线索引 | 所有脏记录确认后才解除 `player_busy`。下一次登录复用常驻基础行，重新查询钱包 |
 
@@ -118,7 +155,7 @@ stateDiagram-v2
 
 ## 4. 一致性与故障处理
 
-**什么时候信内存，什么时候信数据库？** 启服从 MySQL 恢复基础行。运行中由所属 GameSvr 修改常驻资料，登录只加载钱包，在线读写以这两份内存记录为准。下线等钱包写入确认，下一次登录再从库恢复钱包。进程异常退出后只能恢复已提交的数据。存盘版本仅在本进程生效，外部直接改库和多个进程同时写同一列都会破坏这个前提。
+**什么时候信内存，什么时候信数据库？** 启服从 MySQL 恢复基础行。运行中由所属 GameSvr 修改常驻资料，登录加载钱包、斗士和武库，在线读写以对应内存记录为准。下线等钱包写入确认，下一次登录再从库恢复钱包。进程异常退出后只能恢复已提交的数据。存盘版本仅在本进程生效，外部直接改库和多个进程同时写同一列都会破坏这个前提。
 
 **发现差异先看字段。** 对等级、经验、金币等业务字段，有脏标记或待确认快照时，数据库暂时落后是正常现象。另有一类差异来自存储层。保存时 [C++ 会给 SQL 填入当前时间](../src/script/lua_db.cpp)，不会把新的 `updated_at` 回填到 Lua 基础行。不要用这个时间戳判断哪个版本已确认。
 
@@ -142,7 +179,7 @@ stateDiagram-v2
 
 ### 排查顺序
 
-先用 UID 确认当前处于加载、在线还是下线保存阶段，再查日志中的 `[Save]`。两张表的 `shard_key` 都是 UID，用 `table` 区分记录。结合时间戳查看失败时的 `version`、`reason`、`failures`。版本号属于本次挂接的单条记录，不能跨表或跨登录比较。
+先用 UID 确认当前处于加载、在线还是下线保存阶段，再查日志中的 `[Save]`。玩家各表的 `shard_key` 都是 UID，用 `table` 区分记录。结合时间戳查看失败时的 `version`、`reason`、`failures`。版本号属于本次挂接的单条记录，不能跨表或跨登录比较。
 
 | 现象 | 先检查 | 处理原则 |
 | --- | --- | --- |
@@ -201,7 +238,7 @@ auto SaveExp(UserStore& users, std::int64_t uid, std::int64_t exp, game::db::DBC
 }
 ```
 
-* `Create(row, done)` 只写单表。业务创角使用 `player.create`，由 Lua 初始化等级、钱包和时间，C++ 分配 UID 并通过 `CreatePlayer` 在同一任务中依次写入两张表。直接构造 `DUser{}` 时数值为 0，字符串为空。
+* `Create(row, done)` 只写单表。业务创角使用 `player.create`，由 Lua 初始化等级、钱包和时间，C++ 分配 UID 并通过 `CreatePlayer` 在同一任务中依次写入四张表。直接构造 `DUser{}` 时数值为 0，字符串为空。
 * `Load(row, done)` 只取行中的主键。回调先检查 `result.ok` 和 `result.data.rows.empty()`。需要 C++ 行对象时，调用 `UserStore::Decode(result.data)`。Lua 使用同一份列描述解码，字符串与整数由列类型决定。
 * `Save(row, fields, done)` 只接受列尾标有 `-- @save` 的成员指针。未指定的成员即使为零值也不会写入。自动存盘由 Lua 逐字段跟踪变更，C++ 按同一组可写列生成参数化更新。两条路径都只按完整主键定位，`d_user` 只使用 `user_id`。
 
@@ -245,7 +282,7 @@ WHERE u.user_id IS NULL;
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --parallel 4
 python3 tests/test_generate_tables.py
-ctest --test-dir build --output-on-failure -R '^(lua_protobuf|client_protocol)$'
+ctest --test-dir build --output-on-failure -R '^(player_modules|brawl_m1|lua_protobuf|client_protocol)$'
 ```
 
 数据库测试会写入测试记录，使用**独立的 MySQL 测试实例**。先在该实例执行 [sql/init.sql](../sql/init.sql) 和 [tests/autosave_fixture.sql](../tests/autosave_fixture.sql)。三个测试程序读取 `MYSQL_UNIX_PORT`，未设置时会连接默认本机实例。以下命令要求已指定测试套接字，在子 shell 里执行。
@@ -266,6 +303,7 @@ ctest --test-dir build --output-on-failure -R '^(lua_protobuf|client_protocol)$'
 | --- | --- |
 | 连接与分片 | [test_mysql_conn.cpp](../tests/test_mysql_conn.cpp) 检查转义和重连，[test_db_proxy.cpp](../tests/test_db_proxy.cpp) 检查同一分片连续提交 2,048 项、按序在主线程回调和停服排空 |
 | 创角自动提交 | [TestCreateAutocommit](../tests/test_persistence.cpp) 覆盖正常写入、基础行冲突后跳过钱包、钱包冲突后保留基础行和已有余额，并检查只回调一次 |
+| 玩家生命周期 | [test_player_modules.lua](../tests/test_player_modules.lua) 验证两人隔离、加载取消、失败释放、同日重登、跨天和停服 |
 | 模块隔离 | [change_progress](../tests/test_player.lua) 把金币传给基础模块、经验传给钱包模块，两个版本都不变，也不产生定时器 |
 | 热更新与重登 | [TestPlayers](../tests/test_persistence.cpp) 在保存期间热更模块，验证同一进程重登复用常驻行、重启重新读库、钱包缺失时清理挂接 |
 | 多表与停服 | [TestDynamicTables](../tests/test_persistence.cpp) 验证下线时钱包和两条附属记录同时入队，最后一行确认后才允许重登。停服时验证在途旧余额确认后补写最新余额 |
@@ -274,7 +312,7 @@ ctest --test-dir build --output-on-failure -R '^(lua_protobuf|client_protocol)$'
 
 ## 7. 后续设计
 
-属性与战力的架构已经确定，其他内容仍为扩展方向。当前没有属性引擎、战斗表、红点服务、独立玩家引用、自动升级或跨服支付接口。
+属性与战力的架构已经确定，其他内容仍为扩展方向。当前战斗、自动升级和快照已接入 Lua，通用 C++ 属性引擎、红点服务和跨服支付接口待实现。
 
 **属性与战力。** Lua 管理原始养成数据，向 C++ 批量提交变更。C++ 缓存各来源的贡献，计算最终属性和战力。展示战力将随 `d_user` 常驻，在线属性组件按需建立。重登可以复用有效战力，重启后若无法确认各表数据一致，准确读取前需要重建。详见[缓存复用条件](ATTRIBUTE_DESIGN.md#3-登录和战斗何时可以复用)和[下线与停服顺序](ATTRIBUTE_DESIGN.md#4-存盘与恢复)。
 

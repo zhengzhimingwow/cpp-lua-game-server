@@ -7,6 +7,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace game::db {
 
@@ -51,6 +52,8 @@ public:
 
     size_t Poll(size_t max_callbacks = 128);
     size_t Pending() const { return pending_; }  // 主线程读取
+    size_t PeakPending() const { return peak_pending_; }
+    std::vector<size_t> PendingByWorker() const;
     // 停止接单，等待所有已接收的任务执行完毕，派发剩余回调。可重复调用。
     void Stop();
 
@@ -73,6 +76,7 @@ private:
     const std::thread::id owner_;
     State state_ = State::kStopped;
     size_t pending_ = 0;
+    size_t peak_pending_ = 0;
     std::vector<std::unique_ptr<Worker>> workers_;
     std::mutex completed_mutex_;
     std::deque<Completion> completed_;

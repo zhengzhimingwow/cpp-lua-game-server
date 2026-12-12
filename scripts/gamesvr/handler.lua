@@ -6,6 +6,12 @@ local brawl = require("gamesvr.brawl")
 local pvp = require("gamesvr.pvp")
 local M = {}
 
+function M.on_start()
+    local dt = cpp.get_datetime()
+    cpp.log_info(string.format("[Handler] Ready %04d-%02d-%02d weekday=%d",
+        dt.year, dt.month, dt.day, dt.weekday))
+end
+
 function M.on_connect(conn_id, peer_addr)
     G.State.sessions[conn_id] = {
         peer = peer_addr,
@@ -69,13 +75,19 @@ function M.on_close(conn_id, reason)
     end
 end
 
-function M.on_minute(dt)
-    local count = 0
-    for _ in pairs(G.State.sessions) do
-        count = count + 1
-    end
-    cpp.log_info(string.format("[Handler][OnMinute] %04d-%02d-%02d %02d:%02d sessions=%d",
-        dt.year, dt.month, dt.day, dt.hour, dt.minute, count))
+function M.on_hour(dt)
+    cpp.log_info(string.format("[Lua][OnHour] %04d-%02d-%02d %02d:00 weekday=%d",
+        dt.year, dt.month, dt.day, dt.hour, dt.weekday))
+end
+
+function M.on_day(dt)
+    cpp.log_info(string.format("[Lua][OnDay] Cross day %04d-%02d-%02d weekday=%d",
+        dt.year, dt.month, dt.day, dt.weekday))
+end
+
+function M.on_week(dt)
+    cpp.log_info(string.format("[Lua][OnWeek] Cross week %04d-%02d-%02d",
+        dt.year, dt.month, dt.day))
 end
 
 function M.on_shutdown()

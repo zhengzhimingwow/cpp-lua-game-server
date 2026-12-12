@@ -31,7 +31,7 @@ function change_one_row()
     assert(not a.dirty and a.row.score == 1)
     assert(save.update(a, {score = 1}) and not a.timer)
     assert(save.update(a, {score = 9007199254740993, label = "文字'?\0值"}))
-    assert(a.dirty and a.timer and not owner.base_record.dirty and not owner.wallet_record.dirty)
+    assert(a.dirty and a.timer and not owner.modules.base.record.dirty and not owner.modules.wallet.record.dirty)
     assert(not records.b.dirty and not records.world.dirty)
 end
 

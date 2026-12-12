@@ -60,10 +60,20 @@ struct LuaEngine::Protocol {
         int64_t errors = 0;
         int64_t total_us = 0;
         int64_t max_us = 0;
+
+        void Add(int64_t us, bool failed) {
+            ++count;
+            errors += failed;
+            total_us += us;
+            max_us = std::max(max_us, us);
+        }
     };
+    struct Counters { Stats total, window; };
     std::unordered_map<uint16_t, Route> routes;
     std::unordered_map<std::string, uint16_t> ids;
-    std::unordered_map<uint16_t, Stats> stats;
+    std::unordered_map<uint16_t, Counters> stats;
+
+    int PushStats(lua_State* L, bool take_window);
 };
 
 bool LuaEngine::InitProtocol() {
@@ -205,10 +215,8 @@ void LuaEngine::OnMessage(ConnId conn_id, uint16_t msg_id, std::string_view payl
     const auto elapsed = duration_cast<microseconds>(steady_clock::now() - start);
     const bool known = protocol_->routes.contains(msg_id);
     auto& s = protocol_->stats[known ? msg_id : 0];
-    ++s.count;
-    s.errors += code != client::ERROR_OK;
-    s.total_us += elapsed.count();
-    s.max_us = std::max<int64_t>(s.max_us, elapsed.count());
+    s.total.Add(elapsed.count(), code != client::ERROR_OK);
+    s.window.Add(elapsed.count(), code != client::ERROR_OK);
     if (elapsed >= kSlowMessage) {
         LOG_WARN("[Protocol] Slow message conn=%llu id=%u elapsed_us=%lld code=%d",
                  static_cast<unsigned long long>(conn_id), static_cast<unsigned>(msg_id),
@@ -216,18 +224,28 @@ void LuaEngine::OnMessage(ConnId conn_id, uint16_t msg_id, std::string_view payl
     }
 }
 
-int LuaEngine::L_MessageStats(lua_State* L) {
-    auto* engine = FromLua(L);
+int LuaEngine::Protocol::PushStats(lua_State* L, bool take_window) {
     lua_newtable(L);
-    for (const auto& [id, s] : engine->protocol_->stats) {
+    for (auto& [id, counters] : stats) {
+        auto& s = take_window ? counters.window : counters.total;
+        if (!s.count) continue;
         lua_createtable(L, 0, 4);
         lua_pushinteger(L, s.count);    lua_setfield(L, -2, "count");
         lua_pushinteger(L, s.errors);   lua_setfield(L, -2, "errors");
         lua_pushinteger(L, s.total_us); lua_setfield(L, -2, "total_us");
         lua_pushinteger(L, s.max_us);   lua_setfield(L, -2, "max_us");
         lua_rawseti(L, -2, id);
+        if (take_window) s = {};
     }
     return 1;
+}
+
+int LuaEngine::L_MessageStats(lua_State* L) {
+    return FromLua(L)->protocol_->PushStats(L, false);
+}
+
+int LuaEngine::L_TakeMessageWindow(lua_State* L) {
+    return FromLua(L)->protocol_->PushStats(L, true);
 }
 
 }  // namespace game::script

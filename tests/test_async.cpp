@@ -35,7 +35,7 @@ int main() {
     engine.OnConnect(1, "first");
     engine.OnConnect(2, "second");
     Run(L, "dofile('" TEST_SCRIPT_DIR "/test_async.lua')");
-    CHECK(engine.ReloadModule("common.async"));
+    CHECK(engine.ReloadModules({"gamesvr.handler", "common.async"}));
     Run(L, "after_reload()");
 
     // 推进短定时器，等待外部回调的长超时尚未到期。

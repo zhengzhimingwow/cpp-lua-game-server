@@ -1,0 +1,6 @@
+# 将需要更新的已登记模块写入同目录 reload.list，每行一个。
+# 保存全部脚本后，对正在运行的新版 game_server 发送 SIGUSR1。
+# 如需更新所有已登记模块，把下面的模块名全部替换为单独一行 *
+gamesvr.brawl_engine
+gamesvr.brawl
+gamesvr.pvp

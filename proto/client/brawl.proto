@@ -108,7 +108,7 @@ message BattleEvent {
   int32 defender_hp_after = 10;   // 本步结束后守方血量
 }
 
-// 完整战报（M1 直传客户端，M2 同时用于异步回放）
+// PVE、异步 PvP 和复仇共用的即时与历史回放
 message BattleReplay {
   int64 replay_id = 1;
   BattleType battle_type = 2;
@@ -190,7 +190,7 @@ message BattleRecordSummary {
   int64 replay_id = 2;
   BattleType battle_type = 3;
   bool is_attacker = 4;           // true=我打别人, false=别人偷袭我
-  int64 opponent_uid = 5;         // 机器人填 0
+  int64 opponent_uid = 5;         // PVE 关主和机器人填 0
   string opponent_name = 6;
   int32 opponent_species_id = 7;
   int32 opponent_level = 8;
@@ -226,7 +226,7 @@ message S2C_PvpChallenge {
   int64 record_id = 4;            // 攻方新落库的战报摘要 ID
 }
 
-// 拉取最近 30 条攻守战报摘要
+// 拉取保留期内最近 30 条 PVE、异步 PvP 和复仇战报摘要
 message C2S_BattleRecordList {}
 
 message S2C_BattleRecordList {

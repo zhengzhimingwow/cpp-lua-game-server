@@ -34,7 +34,7 @@ protoc -I proto --csharp_out=build/client-csharp proto/client/*.proto
 | --- | --- | --- |
 | `C2S_Echo`（1101） | `S2C_Echo`（1102） | `data` 支持任意二进制，长度为 1 到 1,048,544 字节。响应的 `count` 为该连接已进入 Lua 的请求数，含本次 |
 | `C2S_Ping`（1103） | `S2C_Pong`（1104） | 原样返回 `nonce` 和服务器 Unix 毫秒时间。WebSocket 控制帧 Ping/Pong 由网络层处理，不计入业务请求 |
-| `C2S_DevLogin`（2001）等 M1/M2 玩法消息（2001~2208） | 对应 `S2C_*`（2002~2208） | 定义在 [brawl.proto](../proto/client/brawl.proto)，已接入完整 M1（PVE/三选一）与 M2（异步 PvP/战报回放/复仇）实现，详见 [大乐斗 MVP 策划案](BRAWL_MVP_DESIGN.md) |
+| `C2S_DevLogin`（2001）等 M1/M2 玩法消息（2001~2208） | 对应 `S2C_*`（2002~2208） | 定义在 [brawl.proto](../proto/client/brawl.proto)。PVE、异步 PvP 和复仇共用 `2205` 查询最近 30 条战报，`2207` 按 `replay_id` 取完整回放，满 7 天返回 `ERROR_REPLAY_NOT_FOUND`。详见[历史回放与过期清理](BRAWL_MVP_DESIGN.md#历史回放与过期清理) |
 | 任意请求失败 | `S2C_Error`（1） | `request_id` 是触发错误的消息号，`code` 使用共享枚举。当前没有请求流水号，无法区分同号并发请求 |
 
 例如发送 `C2S_Ping { nonce: 7 }` 的完整二进制消息是 `04 4F 08 07`。下面的浏览器控制台示例可在允许明文 WS 的本地页面验证连接。正式客户端应通过生成的枚举和消息类进行编解码，64 位整数需使用能保留完整精度的类型。
@@ -119,9 +119,9 @@ end
 
 ## 4. 热更新和排查
 
-仅修改处理器逻辑时，向目标服务进程发送 `kill -HUP <PID>`。主线程重载 `gamesvr.handler`，日志中 `[HotReload] SIGHUP gamesvr.handler ok=1` 表示成功。若语法、加载或处理器校验失败，`ok=0`，继续使用原处理器。会话保存在 `G.State` 中。模块顶层应避免直接修改业务状态。
+只更新 Lua 时，按[热更清单](LUA_MODULES.md#3-指定模块与批量热更)填入 `gamesvr.handler`，发送 `SIGUSR1`。需要同时触发数据库配置重载时，向目标服务进程发送 `kill -HUP <PID>`。主线程重载 `gamesvr.handler`，日志中 `[HotReload] SIGHUP gamesvr.handler ok=1` 表示成功。若语法、加载或处理器校验失败，`ok=0`，继续使用原处理器。会话保存在 `G.State` 中。模块顶层应避免直接修改业务状态。
 
-- `cpp.message_stats()[cpp.MessageId.C2S_Echo]` 返回已完成请求的快照，含 `count`、`errors`、`total_us`、`max_us`。尚无请求的项为 `nil`。所有未知消息号归入索引 0。
+- `cpp.message_stats()[cpp.MessageId.C2S_Echo]` 返回已完成同步派发的累计快照，含 `count`、`errors`、`total_us`、`max_us`。尚无请求的项为 `nil`。所有未知消息号归入索引 0。[监控统计](MONITORING.md)每分钟输出分消息明细和平均耗时，支持用 `SIGUSR2` 查看累计值。
 - 计时覆盖解码、同步 Lua 逻辑和响应入队，不含异步网络传输。单次达到 50 毫秒会记录 `[Protocol] Slow message`。
 - [WsServer](../src/net/ws_server.cpp)在主线程驱动异步读写。握手和关闭超时为 10 秒，空闲超时为 90 秒，启用 WebSocket 保活。每条连接待发送的业务数据上限为 4 MiB 或 4096 条，超限断开。停服给所有连接合计 100 毫秒完成关闭，再处理剩余存盘。
 - [转换单测](../tests/test_lua_protobuf.cpp)覆盖类型、范围和 Lua 栈恢复。[协程测试](../tests/test_async.lua)覆盖超时、取消和迟到回调。[端到端测试](../tests/test_client_protocol.py)在临时目录、随机回环端口运行，覆盖 WebSocket 握手、控制帧、分片、协议错误、热更新、统计和挂起回显时的心跳。三项都可直接通过 CTest 运行。

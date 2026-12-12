@@ -6,6 +6,8 @@ local PlayerBase = require("gamesvr.player_base")
 local PlayerFighter = require("gamesvr.player_fighter")
 local PlayerArsenal = require("gamesvr.player_arsenal")
 local brawl = require("gamesvr.brawl")
+local Event = require("common.event")
+local EVENT = require("gamesvr.events")
 
 -- ==================== 1. 战斗引擎确定性与全武器/全技能遍历 ====================
 do
@@ -99,6 +101,55 @@ do
     local next_uid = 1000000000001
     local sent_packets = {}
 
+    -- 监听器的异常会被隔离，只记录实参，回到请求方再核对事件和快照写入次数。
+    local tokens, emitted, writes, versions = {}, {}, {}, {}
+    for _, name in pairs(EVENT) do
+        tokens[#tokens + 1] = assert(Event.on(name, function(...)
+            emitted[#emitted + 1] = table.pack(name, ...)
+        end))
+    end
+    cpp.db_upsert_defense_snapshot = function(row, cb)
+        writes[#writes + 1] = row
+        cb(true, 1, 0)
+        return true
+    end
+    local function expect_none()
+        assert(#emitted == 0 and #writes == 0)
+    end
+    local function take_event(name, uid, ...)
+        local expected = table.pack(name, uid, ...)
+        local actual = assert(table.remove(emitted, 1), "missing " .. name)
+        assert(actual.n == expected.n)
+        for i = 1, expected.n do assert(actual[i] == expected[i], name .. " argument " .. i) end
+    end
+    local function expect_snapshot(name, uid, ...)
+        take_event(name, uid, ...)
+        assert(#writes == 1)
+        versions[uid] = (versions[uid] or 0) + 1
+        local snap = assert(G.State.residents[uid].defense)
+        for _, row in ipairs({snap, writes[1]}) do
+            assert(row.user_id == uid and row.updated_at == fake_now and row.snapshot_ver == versions[uid])
+            assert(row.level == PlayerBase.get(uid, "level"))
+            assert(row.combat_power == PlayerBase.get(uid, "combat_power"))
+        end
+        writes = {}
+    end
+    local function expect_battle(uid, target, result)
+        local reward, replay = result.reward, result.replay
+        assert(replay.timestamp == fake_now)
+        if reward.level_after > reward.level_before then
+            expect_snapshot(EVENT.LEVEL_CHANGE, uid, reward.level_before, reward.level_after, fake_now)
+        end
+        if replay.battle_type == 1 then
+            take_event(EVENT.PVE_SETTLED, uid, target, replay.replay_id, replay.winner_side == 1,
+                reward.first_clear, fake_now)
+        else
+            take_event(EVENT.PVP_SETTLED, uid, target, replay.replay_id, replay.winner_side == 1,
+                replay.battle_type == 3, fake_now)
+        end
+        expect_none()
+    end
+
     cpp.db_enabled = true
     cpp.now_sec = function() return fake_now end
     cpp.now_ms = function() return fake_now * 1000 end
@@ -128,8 +179,10 @@ do
         cb(true, row, 0)
         return true
     end
+    -- 与 DBProxy 一致，提交时只入队，等 flush 返回后再确认。
+    local save_callbacks = {}
     cpp.db_save_record = function(_, _, _, cb)
-        cb(true, 1, 0)
+        save_callbacks[#save_callbacks + 1] = cb
         return true
     end
     cpp.db_load_arsenal = function(uid, cb)
@@ -144,115 +197,12 @@ do
         return true
     end
 
-    local sess = assert(G.State.sessions[1])
-
-    -- 未登录调用业务接口 -> ERROR_NOT_LOGGED_IN
-    assert(handler.C2S_FighterInfo(sess) == cpp.ErrorCode.ERROR_NOT_LOGGED_IN)
-    assert(handler.C2S_PveChallenge(sess, { stage_id = 1 }) == cpp.ErrorCode.ERROR_NOT_LOGGED_IN)
-    assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = 1002 }) == cpp.ErrorCode.ERROR_NOT_LOGGED_IN)
-
-    -- 创角参数校验
-    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "cat1", name = "", species_id = 2 }, 1) == cpp.ErrorCode.ERROR_INVALID_NAME)
-    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "cat1", name = "暴躁小橘", species_id = 99 }, 1) == cpp.ErrorCode.ERROR_INVALID_SPECIES)
-
-    -- 正常首次登录自动创角
-    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "cat1", name = "暴躁小橘", species_id = 2 }, 1) == cpp.ErrorCode.ERROR_OK)
-    local login_pkt = sent_packets[#sent_packets]
-    assert(login_pkt and login_pkt.name == "S2C_DevLogin" and login_pkt.data.is_new_user == true)
-    assert(login_pkt.data.profile.level == 1 and login_pkt.data.profile.stamina == 100)
-    assert(#login_pkt.data.profile.weapon_ids == 1 and login_pkt.data.profile.weapon_ids[1] == 1001)
-
-    -- 已登录重复登录 -> ERROR_ALREADY_LOGGED_IN
-    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "cat1", name = "暴躁小橘", species_id = 2 }, 1) == cpp.ErrorCode.ERROR_ALREADY_LOGGED_IN)
-
-    -- C2S_FighterInfo 往返校验
-    local info_name, info_fields = handler.C2S_FighterInfo(sess)
-    assert(info_name == "S2C_FighterInfo")
-    local info_pb = verify_proto(info_name, info_fields)
-    assert(info_pb.profile.species_id == 2 and info_pb.profile.pve_max_cleared == 0)
-
-    -- 未解锁第 2 关 -> ERROR_STAGE_LOCKED
-    assert(handler.C2S_PveChallenge(sess, { stage_id = 2 }) == cpp.ErrorCode.ERROR_STAGE_LOCKED)
-    -- 无待选盲盒时选卡 -> ERROR_NO_PENDING_PICK
-    assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = 1002 }) == cpp.ErrorCode.ERROR_NO_PENDING_PICK)
-
-    -- 踢馆第 1 关（大橘 100 HP / 12 STR vs 65 HP / 7 STR，必胜或高概率胜；为稳定测试打到首胜升 2 级）
-    local ch_name, ch_fields
-    for _ = 1, 5 do
-        ch_name, ch_fields = handler.C2S_PveChallenge(sess, { stage_id = 1 })
-        assert(ch_name == "S2C_PveChallenge")
-        local ch_pb = verify_proto(ch_name, ch_fields)
-        if ch_pb.reward.level_after >= 2 then
-            assert(ch_pb.reward.stamina_refilled == true)
-            assert(ch_pb.profile.stamina == 100)
-            assert(ch_pb.profile.pending_upgrade.remaining_count >= 1)
-            assert(#ch_pb.profile.pending_upgrade.option_ids == 3)
-            break
-        end
-    end
-    local prof = brawl.build_profile(sess.user_id, fake_now)
-    assert(prof.level >= 2 and prof.pending_upgrade.remaining_count >= 1)
-
-    -- 强制先选完再打下一局！
-    assert(handler.C2S_PveChallenge(sess, { stage_id = 1 }) == cpp.ErrorCode.ERROR_PENDING_PICK_FIRST)
-    -- 选一个不在候选里的 ID -> ERROR_INVALID_PICK_OPTION
-    assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = 99999 }) == cpp.ErrorCode.ERROR_INVALID_PICK_OPTION)
-
-    -- 正常选择第 1 个候选项，确认入库并解除锁定
-    local pick1 = prof.pending_upgrade.option_ids[1]
-    assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = pick1 }, 1) == cpp.ErrorCode.ERROR_OK)
-    local up_pkt = sent_packets[#sent_packets]
-    assert(up_pkt.name == "S2C_ChooseUpgrade" and up_pkt.data.chosen_id == pick1)
-    assert(PlayerArsenal.has(sess.user_id, pick1))
-    assert(up_pkt.data.profile.pending_upgrade.remaining_count == prof.pending_upgrade.remaining_count - 1)
-
-    -- 若连升 2 级，把剩余待选也选完，验证下一组候选自动生成且不重复已拥有的 pick1
-    while up_pkt.data.profile.pending_upgrade.remaining_count > 0 do
-        local opts = up_pkt.data.profile.pending_upgrade.option_ids
-        assert(#opts == 3)
-        for _, id in ipairs(opts) do assert(id ~= pick1) end
-        local next_pick = opts[1]
-        assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = next_pick }, 1) == cpp.ErrorCode.ERROR_OK)
-        up_pkt = sent_packets[#sent_packets]
-        assert(up_pkt.name == "S2C_ChooseUpgrade" and PlayerArsenal.has(sess.user_id, next_pick))
-    end
-
-    -- 选完盲盒后可以顺利挑战下一关
-    local next_stage = math.min(2, up_pkt.data.profile.pve_max_cleared + 1)
-    local ch2_name, ch2_fields = handler.C2S_PveChallenge(sess, { stage_id = next_stage })
-    assert(ch2_name == "S2C_PveChallenge")
-    local ch2_pb = verify_proto(ch2_name, ch2_fields)
-    if not ch2_pb.reward.stamina_refilled then
-        assert(ch2_pb.profile.stamina == 90 and ch2_pb.profile.next_stamina_at == fake_now + 360)
-        -- 推进 720 秒，体力应懒恢复 2 点 -> 92
-        fake_now = fake_now + 720
-        local _, sync_fields = handler.C2S_FighterInfo(sess)
-        local sync_pb = verify_proto("S2C_FighterInfo", sync_fields)
-        assert(sync_pb.profile.stamina == 92 and sync_pb.profile.next_stamina_at == fake_now + 360)
-    end
-
-    -- 清空体力测试 ERROR_STAMINA_NOT_ENOUGH（先确保无待选盲盒）
-    PlayerFighter.update(sess.user_id, { stamina = 5, stamina_updated_at = fake_now, pending_pick_cnt = 0, pick_opt_1 = 0, pick_opt_2 = 0, pick_opt_3 = 0 })
-    assert(handler.C2S_PveChallenge(sess, { stage_id = 1 }) == cpp.ErrorCode.ERROR_STAMINA_NOT_ENOUGH)
-
-    -- 池空保底属性强化（9001..9004）同步生效测试
-    local str_before = PlayerFighter.get(sess.user_id, "base_str")
-    PlayerFighter.update(sess.user_id, { pending_pick_cnt = 1, pick_opt_1 = 9001, pick_opt_2 = 9002, pick_opt_3 = 9003 })
-    local b_name, b_fields = handler.C2S_ChooseUpgrade(sess, { chosen_id = 9001 }, 1)
-    assert(b_name == "S2C_ChooseUpgrade")
-    local b_pb = verify_proto(b_name, b_fields)
-    assert(PlayerFighter.get(sess.user_id, "base_str") == str_before + 4)
-    assert(b_pb.profile.pending_upgrade.remaining_count == 0)
-
-    -- ==================== 4. M2 异步 PvP、防守快照、战报回放与复仇测试 ====================
-    local mem_snaps, mem_records, mem_replays = {}, {}, {}
-    cpp.get_date_int = function() return 20261212 end
-    cpp.db_upsert_defense_snapshot = function(row, cb)
-        mem_snaps[row.user_id] = row
-        cb(true, 1, 0)
-        return true
-    end
+    local mem_records, mem_replays = {}, {}
     cpp.db_insert_battle_record = function(row, cb)
+        if row.battle_type == 1 then
+            assert(row.replay.replay_id == row.replay_id and row.replay.timestamp == row.created_at)
+            mem_replays[row.replay_id] = verify_proto("BattleReplay", row.replay)
+        end
         local list = mem_records[row.owner_uid] or {}
         table.insert(list, 1, {
             record_id = row.record_id, replay_id = row.replay_id, battle_type = row.battle_type,
@@ -292,16 +242,191 @@ do
         cb(true, 1, 0)
         return true
     end
-    cpp.db_load_battle_replay = function(replay_id, cb)
+    cpp.db_load_battle_replay = function(owner, replay_id, cb)
+        assert(mem_records[owner])
         cb(true, mem_replays[replay_id], 0)
         return true
     end
 
+    local sess = assert(G.State.sessions[1])
+
+    -- 未登录调用业务接口 -> ERROR_NOT_LOGGED_IN
+    assert(handler.C2S_FighterInfo(sess) == cpp.ErrorCode.ERROR_NOT_LOGGED_IN)
+    assert(handler.C2S_PveChallenge(sess, { stage_id = 1 }) == cpp.ErrorCode.ERROR_NOT_LOGGED_IN)
+    assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = 1002 }) == cpp.ErrorCode.ERROR_NOT_LOGGED_IN)
+
+    -- 创角参数校验
+    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "cat1", name = "", species_id = 2 }, 1) == cpp.ErrorCode.ERROR_INVALID_NAME)
+    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "cat1", name = "暴躁小橘", species_id = 99 }, 1) == cpp.ErrorCode.ERROR_INVALID_SPECIES)
+    expect_none()
+
+    -- 正常首次登录自动创角
+    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "cat1", name = "暴躁小橘", species_id = 2 }, 1) == cpp.ErrorCode.ERROR_OK)
+    local login_pkt = sent_packets[#sent_packets]
+    assert(login_pkt and login_pkt.name == "S2C_DevLogin" and login_pkt.data.is_new_user == true)
+    assert(login_pkt.data.profile.level == 1 and login_pkt.data.profile.stamina == 100)
+    assert(#login_pkt.data.profile.weapon_ids == 1 and login_pkt.data.profile.weapon_ids[1] == 1001)
+    expect_snapshot(EVENT.PLAYER_LOGIN, sess.user_id, true, fake_now)
+
+    -- 在两次通知之间热更订阅模块，保留旧快照，避免重复注册。
+    local initial = G.State.residents[sess.user_id].defense
+    assert(G.reload("gamesvr.pvp"))
+    assert(G.State.residents[sess.user_id].defense == initial)
+
+    -- 已登录重复登录 -> ERROR_ALREADY_LOGGED_IN
+    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "cat1", name = "暴躁小橘", species_id = 2 }, 1) == cpp.ErrorCode.ERROR_ALREADY_LOGGED_IN)
+
+    -- C2S_FighterInfo 往返校验
+    local info_name, info_fields = handler.C2S_FighterInfo(sess)
+    assert(info_name == "S2C_FighterInfo")
+    local info_pb = verify_proto(info_name, info_fields)
+    assert(info_pb.profile.species_id == 2 and info_pb.profile.pve_max_cleared == 0)
+
+    -- 未解锁第 2 关 -> ERROR_STAGE_LOCKED
+    assert(handler.C2S_PveChallenge(sess, { stage_id = 2 }) == cpp.ErrorCode.ERROR_STAGE_LOCKED)
+    -- 无待选盲盒时选卡 -> ERROR_NO_PENDING_PICK
+    assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = 1002 }) == cpp.ErrorCode.ERROR_NO_PENDING_PICK)
+    expect_none()
+
+    -- 踢馆第 1 关（大橘 100 HP / 12 STR vs 65 HP / 7 STR，必胜或高概率胜；为稳定测试打到首胜升 2 级）
+    local next_id = cpp.next_id
+    cpp.next_id = function() return nil, "pending" end
+    assert(handler.C2S_PveChallenge(sess, {stage_id = 1}) == cpp.ErrorCode.ERROR_INTERNAL)
+    assert(not next(mem_records) and PlayerFighter.row(sess.user_id).stamina == 100)
+    cpp.next_id = next_id
+    local ch_name, ch_fields
+    for _ = 1, 5 do
+        ch_name, ch_fields = handler.C2S_PveChallenge(sess, { stage_id = 1 })
+        assert(ch_name == "S2C_PveChallenge")
+        local ch_pb = verify_proto(ch_name, ch_fields)
+        expect_battle(sess.user_id, 1, ch_pb)
+        assert(handler.C2S_BattleRecordList(sess, {}, 1) == cpp.ErrorCode.ERROR_OK)
+        local history = sent_packets[#sent_packets].data
+        local rec = history.records[1]
+        assert(rec.battle_type == 1 and rec.is_attacker and rec.opponent_uid == 0)
+        assert(not rec.can_revenge and history.pending_revenge_count == 0)
+        assert(rec.opponent_name == ch_pb.replay.defender.name and rec.opponent_power > 0)
+        assert(rec.replay_id == ch_pb.replay.replay_id and rec.is_win == (ch_pb.replay.winner_side == 1))
+        assert(handler.C2S_GetBattleReplay(sess, {replay_id = rec.replay_id}, 1) == cpp.ErrorCode.ERROR_OK)
+        local saved = sent_packets[#sent_packets].data.replay
+        assert(saved.defender.npc_stage_id == 1 and #saved.events == #ch_pb.replay.events)
+        if ch_pb.reward.level_after >= 2 then
+            assert(ch_pb.reward.stamina_refilled == true)
+            assert(ch_pb.profile.stamina == 100)
+            assert(ch_pb.profile.pending_upgrade.remaining_count >= 1)
+            assert(#ch_pb.profile.pending_upgrade.option_ids == 3)
+            break
+        end
+    end
+    local prof = brawl.build_profile(sess.user_id, fake_now)
+    assert(prof.level >= 2 and prof.pending_upgrade.remaining_count >= 1)
+
+    -- 强制先选完再打下一局！
+    assert(handler.C2S_PveChallenge(sess, { stage_id = 1 }) == cpp.ErrorCode.ERROR_PENDING_PICK_FIRST)
+    -- 选一个不在候选里的 ID -> ERROR_INVALID_PICK_OPTION
+    assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = 99999 }) == cpp.ErrorCode.ERROR_INVALID_PICK_OPTION)
+    expect_none()
+
+    -- 模拟一次异步入库失败。等待期间和失败后都不能通知已选卡。
+    local pick1 = prof.pending_upgrade.option_ids[1]
+    local insert, finish = cpp.db_insert_arsenal
+    cpp.db_insert_arsenal = function(_, _, _, _, cb) finish = cb; return true end
+    assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = pick1 }, 1) == cpp.ErrorCode.ERROR_OK)
+    expect_none()
+    finish(false, 0, 1205)
+    cpp.db_insert_arsenal = insert
+    assert(sent_packets[#sent_packets].name == "S2C_Error" and not PlayerArsenal.has(sess.user_id, pick1))
+    expect_none()
+
+    -- 重试成功，确认入库并解除锁定
+    assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = pick1 }, 1) == cpp.ErrorCode.ERROR_OK)
+    local up_pkt = sent_packets[#sent_packets]
+    assert(up_pkt.name == "S2C_ChooseUpgrade" and up_pkt.data.chosen_id == pick1)
+    assert(PlayerArsenal.has(sess.user_id, pick1))
+    assert(up_pkt.data.profile.pending_upgrade.remaining_count == prof.pending_upgrade.remaining_count - 1)
+    expect_snapshot(EVENT.UPGRADE_CHOSEN, sess.user_id, pick1, fake_now)
+
+    -- 若连升 2 级，把剩余待选也选完，验证下一组候选自动生成且不重复已拥有的 pick1
+    while up_pkt.data.profile.pending_upgrade.remaining_count > 0 do
+        local opts = up_pkt.data.profile.pending_upgrade.option_ids
+        assert(#opts == 3)
+        for _, id in ipairs(opts) do assert(id ~= pick1) end
+        local next_pick = opts[1]
+        assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = next_pick }, 1) == cpp.ErrorCode.ERROR_OK)
+        up_pkt = sent_packets[#sent_packets]
+        assert(up_pkt.name == "S2C_ChooseUpgrade" and PlayerArsenal.has(sess.user_id, next_pick))
+        expect_snapshot(EVENT.UPGRADE_CHOSEN, sess.user_id, next_pick, fake_now)
+    end
+
+    -- 选完盲盒后可以顺利挑战下一关
+    local next_stage = math.min(2, up_pkt.data.profile.pve_max_cleared + 1)
+    local ch2_name, ch2_fields = handler.C2S_PveChallenge(sess, { stage_id = next_stage })
+    assert(ch2_name == "S2C_PveChallenge")
+    local ch2_pb = verify_proto(ch2_name, ch2_fields)
+    expect_battle(sess.user_id, next_stage, ch2_pb)
+    if not ch2_pb.reward.stamina_refilled then
+        assert(ch2_pb.profile.stamina == 90 and ch2_pb.profile.next_stamina_at == fake_now + 360)
+        -- 推进 720 秒，体力应懒恢复 2 点 -> 92
+        fake_now = fake_now + 720
+        local _, sync_fields = handler.C2S_FighterInfo(sess)
+        local sync_pb = verify_proto("S2C_FighterInfo", sync_fields)
+        assert(sync_pb.profile.stamina == 92 and sync_pb.profile.next_stamina_at == fake_now + 360)
+    end
+
+    -- 清空体力测试 ERROR_STAMINA_NOT_ENOUGH（先确保无待选盲盒）
+    PlayerFighter.update(sess.user_id, { stamina = 5, stamina_updated_at = fake_now, pending_pick_cnt = 0, pick_opt_1 = 0, pick_opt_2 = 0, pick_opt_3 = 0 })
+    assert(handler.C2S_PveChallenge(sess, { stage_id = 1 }) == cpp.ErrorCode.ERROR_STAMINA_NOT_ENOUGH)
+    expect_none()
+
+    -- 池空保底属性强化（9001..9004）同步生效测试
+    local str_before = PlayerFighter.get(sess.user_id, "base_str")
+    PlayerFighter.update(sess.user_id, { pending_pick_cnt = 1, pick_opt_1 = 9001, pick_opt_2 = 9002, pick_opt_3 = 9003 })
+    local b_name, b_fields = handler.C2S_ChooseUpgrade(sess, { chosen_id = 9001 }, 1)
+    assert(b_name == "S2C_ChooseUpgrade")
+    local b_pb = verify_proto(b_name, b_fields)
+    assert(PlayerFighter.get(sess.user_id, "base_str") == str_before + 4)
+    assert(b_pb.profile.pending_upgrade.remaining_count == 0)
+    expect_snapshot(EVENT.UPGRADE_CHOSEN, sess.user_id, 9001, fake_now)
+    assert(G.State.residents[sess.user_id].defense.base_str == str_before + 4)
+
+    -- 清理在途时不重复提交。满批续删，失败和空闲按分钟重试，热更保留在途标记。
+    do
+        local clock, prune = cpp.steady_ms, cpp.db_prune_battle_history
+        local ms, calls, callbacks = 0, 0, {}
+        cpp.steady_ms = function() return ms end
+        cpp.db_prune_battle_history = function(kind, done)
+            calls = calls + 1
+            callbacks[kind] = done
+            return true
+        end
+        OnSecond({})
+        assert(G.reload("gamesvr.brawl"))
+        OnSecond({})
+        assert(calls == 2)
+        callbacks.records(true, 500, true)
+        callbacks.replays(false, 1000, false)
+        OnSecond({})
+        assert(calls == 3)
+        callbacks.records(true, 0, false)
+        ms = 59999
+        OnSecond({})
+        assert(calls == 3)
+        ms = 60000
+        OnSecond({})
+        assert(calls == 5)
+        callbacks.records(true, 0, false)
+        callbacks.replays(true, 0, false)
+        cpp.steady_ms, cpp.db_prune_battle_history = clock, prune
+    end
+
+    -- ==================== 4. M2 异步 PvP、防守快照、战报回放与复仇测试 ====================
+    cpp.get_date_int = function() return 20261212 end
     -- 2 号玩家登录创建对手快照
     local sess2 = assert(G.State.sessions[2])
     assert(handler.C2S_DevLogin(sess2, { server_id = 1, account = "cat2", name = "广场白猫", species_id = 5 }, 2) == cpp.ErrorCode.ERROR_OK)
     local uid1, uid2 = sess.user_id, sess2.user_id
-    assert(G.State.defense_snapshots[uid1] and G.State.defense_snapshots[uid2])
+    assert(G.State.residents[uid1].defense and G.State.residents[uid2].defense)
+    expect_snapshot(EVENT.PLAYER_LOGIN, uid2, true, fake_now)
 
     -- 拉取 PvP 对手列表（应包含真人 uid2 + 机器人补足至 6 个）
     local t_name, t_fields = handler.C2S_PvpTargetList(sess, { refresh = false })
@@ -324,16 +449,20 @@ do
 
     -- 恢复体力，攻打机器人 + 攻打真人 uid2（连打 3 次触发每日上限）
     PlayerFighter.update(uid1, { stamina = 100, stamina_updated_at = fake_now, pending_pick_cnt = 0, pick_opt_1 = 0, pick_opt_2 = 0, pick_opt_3 = 0 })
+    assert(handler.C2S_PvpChallenge(sess, { target_uid = -1, bot_seed = bot_seed_pick }, 1) == cpp.ErrorCode.ERROR_INVALID_ARGUMENT)
+    expect_none()
     assert(handler.C2S_PvpChallenge(sess, { target_uid = 0, bot_seed = bot_seed_pick, revenge_record_id = 0 }, 1) == cpp.ErrorCode.ERROR_OK)
     assert(sent_packets[#sent_packets].name == "S2C_PvpChallenge")
+    expect_battle(uid1, 0, sent_packets[#sent_packets].data)
 
     -- 让 uid2 变弱，确保 uid1 打赢 uid2 并生成可复仇战报
-    G.State.defense_snapshots[uid2].base_hp_max = 10
-    G.State.defense_snapshots[uid2].base_str = 1
+    G.State.residents[uid2].defense.base_hp_max = 10
+    G.State.residents[uid2].defense.base_str = 1
     for _ = 1, 3 do
         PlayerFighter.update(uid1, { stamina = 100, stamina_updated_at = fake_now, pending_pick_cnt = 0, pick_opt_1 = 0, pick_opt_2 = 0, pick_opt_3 = 0 })
         assert(handler.C2S_PvpChallenge(sess, { target_uid = uid2, bot_seed = 0, revenge_record_id = 0 }, 1) == cpp.ErrorCode.ERROR_OK)
         assert(sent_packets[#sent_packets].name == "S2C_PvpChallenge")
+        expect_battle(uid1, uid2, sent_packets[#sent_packets].data)
     end
     -- 第 4 次主动打同一真人 -> ERROR_PVP_TARGET_LIMIT
     PlayerFighter.update(uid1, { stamina = 100, stamina_updated_at = fake_now, pending_pick_cnt = 0, pick_opt_1 = 0, pick_opt_2 = 0, pick_opt_3 = 0 })
@@ -352,9 +481,20 @@ do
 
     -- uid2 发起一键复仇（只耗 5 体力！）
     PlayerFighter.update(uid2, { stamina = 50, stamina_updated_at = fake_now, pending_pick_cnt = 0, pick_opt_1 = 0, pick_opt_2 = 0, pick_opt_3 = 0 })
-    assert(handler.C2S_PvpChallenge(sess2, { target_uid = uid1, bot_seed = 0, revenge_record_id = rev_rec.record_id }, 2) == cpp.ErrorCode.ERROR_OK)
+    -- 等待复仇资格确认期间没有结算。结算以恢复时刻和战报中的真实对手为准。
+    local mark, confirm = cpp.db_mark_revenge_used
+    cpp.db_mark_revenge_used = function(owner, id, cb)
+        confirm = function() mark(owner, id, cb) end
+        return true
+    end
+    assert(handler.C2S_PvpChallenge(sess2, { revenge_record_id = rev_rec.record_id }, 2) == cpp.ErrorCode.ERROR_OK)
+    expect_none()
+    fake_now = fake_now + 1
+    cpp.db_mark_revenge_used = mark
+    confirm()
     local rev_res = sent_packets[#sent_packets]
     assert(rev_res.name == "S2C_PvpChallenge" and rev_res.data.replay.battle_type == 3)
+    expect_battle(uid2, uid1, rev_res.data)
     if not rev_res.data.reward.stamina_refilled then
         assert(rev_res.data.profile.stamina == 45)
     end
@@ -364,4 +504,49 @@ do
     assert(handler.C2S_PvpChallenge(sess2, { target_uid = uid1, bot_seed = 0, revenge_record_id = rev_rec.record_id }, 2) == cpp.ErrorCode.ERROR_OK)
     local dup_err = sent_packets[#sent_packets]
     assert(dup_err.name == "S2C_Error" and dup_err.data.code == cpp.ErrorCode.ERROR_REVENGE_UNAVAILABLE)
+    expect_none()
+
+    -- 一次结算连升两级，只应发布一次最终等级和对应快照。
+    local before = PlayerBase.get(uid2, "level")
+    local gain = cfg.LEVEL_EXP[before].need_exp + cfg.LEVEL_EXP[before + 1].need_exp - PlayerBase.get(uid2, "exp")
+    brawl.settle_battle_exp(uid2, gain, 45, fake_now, fake_now, engine.new_rng(123))
+    expect_snapshot(EVENT.LEVEL_CHANGE, uid2, before, before + 2, fake_now)
+
+    local player = require("gamesvr.player")
+    assert(player.flush(uid1))
+    assert(player.flush(uid2))
+    assert(#save_callbacks >= 2)
+    for _, cb in ipairs(save_callbacks) do cb(true, 1, 0) end
+    assert(not next(G.State.autosave.dirty))
+
+    -- 老账号重新登录也要刷新快照，并标记为非首次创角。
+    OnClose(2, "relogin")
+    take_event(EVENT.PLAYER_LOGOUT, uid2, 2, "relogin", fake_now)
+    OnClose(2, "duplicate")
+    expect_none()
+    OnConnect(2, "brawl_test_client_2")
+    assert(handler.C2S_DevLogin(G.State.sessions[2], { server_id = 1, account = "cat2" }, 2) == cpp.ErrorCode.ERROR_OK)
+    expect_snapshot(EVENT.PLAYER_LOGIN, uid2, false, fake_now)
+    expect_none()
+
+    -- 战报仍在写库时断线。已结算的战斗应先于下线通知，迟到回包不得重发。
+    local finish_replay, pending_replay
+    cpp.db_insert_battle_replay = function(_, _, replay, cb)
+        pending_replay, finish_replay = replay, cb
+        return true
+    end
+    local packets = #sent_packets
+    assert(handler.C2S_PvpChallenge(sess, { bot_seed = bot_seed_pick }, 1) == cpp.ErrorCode.ERROR_OK)
+    assert(finish_replay and #sent_packets == packets)
+    local level = PlayerBase.get(uid1, "level")
+    if level > pending_replay.attacker.level then
+        expect_snapshot(EVENT.LEVEL_CHANGE, uid1, pending_replay.attacker.level, level, fake_now)
+    end
+    take_event(EVENT.PVP_SETTLED, uid1, 0, pending_replay.replay_id, pending_replay.winner_side == 1, false, fake_now)
+    OnClose(1, "disconnect")
+    take_event(EVENT.PLAYER_LOGOUT, uid1, 1, "disconnect", fake_now)
+    finish_replay(true, 1, 0)
+    assert(#sent_packets == packets)
+    expect_none()
+    for _, token in ipairs(tokens) do Event.off(token) end
 end

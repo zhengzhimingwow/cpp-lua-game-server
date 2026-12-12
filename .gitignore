@@ -13,6 +13,7 @@
 
 # Runtime data and developer environment
 /logs/
+/scripts/reload.list
 *.log
 .env
 .env.*

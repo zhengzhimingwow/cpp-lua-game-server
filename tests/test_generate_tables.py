@@ -1,6 +1,7 @@
 """离线验证 DDL 和生成规则，不需要连接 MySQL。"""
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import unittest
 
@@ -8,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "tools"))
 from generate_tables import generate
+from generate_config_seed import generate as generate_seed
 
 
 SAMPLE = """CREATE TABLE d_sample (
@@ -20,6 +22,25 @@ SAMPLE = """CREATE TABLE d_sample (
 
 
 class GeneratorTest(unittest.TestCase):
+    def test_offline_seed(self):
+        ddl = """CREATE TABLE s_sample (
+    item_id BIGINT NOT NULL,
+    label VARCHAR(32) NOT NULL,
+    PRIMARY KEY (item_id)
+) ENGINE=InnoDB;"""
+        seed = """USE `game_cfg_db`;
+REPLACE INTO `s_sample` (`label`, `item_id`) VALUES
+('abc''s, cat', 9007199254740993),
+('猫', 3);"""
+        out = generate_seed(ddl, seed)
+        self.assertIn('{"item_id", "label"}', out)
+        self.assertLess(out.index('{"3", "猫"}'), out.index("""{"9007199254740993", "abc's, cat"}"""))
+        with self.assertRaises(sqlite3.IntegrityError):
+            generate_seed(ddl, seed.replace("9007199254740993", "3"))
+        for bad in [seed[:-1], seed.replace("s_sample", "d_sample"), "DELETE FROM s_sample;"]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                generate_seed(ddl, bad)
+
     def test_current_tables(self):
         ddl = (ROOT / "sql/init.sql").read_text(encoding="utf-8")
         out = generate(ddl, True)
@@ -49,8 +70,38 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn('FROM `d_user_fighter` WHERE `user_id` = ?"', fighter)
         self.assertIn("std::int32_t entry_id{};", arsenal)
         self.assertNotIn("kWritable", arsenal)
-        self.assertNotIn("struct SWeapon", out)
         self.assertNotIn("add(TableStore<DIdAlloc>", out)
+
+    def test_config_tables(self):
+        ddl = (ROOT / "sql/init.sql").read_text(encoding="utf-8")
+        out = generate(ddl, True)
+        tables = [("s_species", "SSpecies", "species_id"), ("s_level_exp", "SLevelExp", "level"),
+                  ("s_weapon", "SWeapon", "weapon_id"), ("s_skill", "SSkill", "skill_id"),
+                  ("s_pve_stage", "SPveStage", "stage_id")]
+        for table, row, key in tables:
+            block = out.split(f"struct {row} {{")[1].split("\n};")[0]
+            self.assertIn(f'kTable = "{table}"', block)
+            self.assertIn(f'FROM `game_cfg_db`.`{table}` ORDER BY `{key}`"', block)
+            self.assertIn(f"std::make_tuple({key})", block)
+            self.assertIn("kKeys{0}", block)
+            self.assertNotIn(f"TableStore<{row}>", out)
+            for token in ("kInsert", "kWritable", "kShard", "kSelectPage", "SELECT *"):
+                self.assertNotIn(token, block)
+        types = ", ".join(f"Table<{row}>" for _, row, _ in tables)
+        self.assertIn(f"using ConfigTables = std::tuple<{types}>;", out)
+
+    def test_config_composite_key(self):
+        sample = SAMPLE.replace("d_sample", "s_sample").replace(" -- @shard", "").replace(" -- @save", "")
+        out = generate(sample, True)
+        self.assertIn("kKeys{1, 0}", out)
+        self.assertIn("std::make_tuple(user_id, slot)", out)
+        self.assertIn('kSelectAll = "SELECT `slot`, `user_id`, `score`, `note` '
+                      'FROM `game_cfg_db`.`s_sample` ORDER BY `user_id`, `slot`"', out)
+        self.assertIn("using ConfigTables = std::tuple<Table<SSample>>;", out)
+        self.assertNotIn("TableStore<SSample>", out)
+        for flag in ("@save", "@shard"):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                generate(sample.replace("DEFAULT 0,", f"DEFAULT 0, -- {flag}"), True)
 
     def test_forbid_business_defaults(self):
         for default in ("1", "-1", "10000", "'0'", "NULL", "(2+1)"):

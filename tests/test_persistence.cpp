@@ -1,5 +1,6 @@
-// 在执行过 sql/init.sql 的独立测试库运行。覆盖号段竞争、重启和 Lua 真实存盘。
+// 在执行过 sql/init.sql、sql/cfg_seed.sql 的独立测试库运行。覆盖号段、配置热更和 Lua 真实存盘。
 #include "core/logger.h"
+#include "db/config_manager.h"
 #include "db/db_proxy.h"
 #include "db/snapshot_table.h"
 #include "db/test_tables.gen.h"
@@ -223,6 +224,24 @@ void TestPlayers(DBProxy& db, MysqlConn& control) {
     game::script::LuaEngine engine;
     CHECK(engine.Init(SCRIPT_DIR, "main.lua", nullptr, &timers, &db));
     auto* L = engine.State();
+    // 只读配置库。重载中连续触发两次只追加一批，旧快照在持有期间仍可用。
+    {
+        const auto old = engine.Config();
+        const auto* row = old->Get<generated::SSpecies>().Find(3);
+        CHECK(row && old->version == 1);
+        engine.TickConfig(true);
+        engine.TickConfig(true);
+        engine.TickConfig(true);
+        Drain(db);
+        CHECK(engine.Config() == old);
+        engine.TickConfig(false);
+        CHECK(engine.Config()->version == 2 && db.Pending() > 0);
+        Drain(db);
+        engine.TickConfig(false);
+        CHECK(engine.Config()->version == 3 && db.Pending() == 0);
+        CHECK(row->init_hp == engine.Config()->Get<generated::SSpecies>().Find(3)->init_hp);
+        Run(L, "assert(cpp.config_version() == 3)");
+    }
     lua_pushinteger(L, kSid);
     lua_setglobal(L, "sid");
     Run(L, "dofile('" TEST_SCRIPT_DIR "/test_player.lua')");
@@ -242,20 +261,22 @@ void TestPlayers(DBProxy& db, MysqlConn& control) {
     Run(L, "load_user(1, true)");
     CHECK(timers.Tick(game::core::TimeUtil::SteadyMs() + 1000) == 1);
     CHECK(db.Pending() == 2);
+    Run(L, "local d = require('gamesvr.monitor').snapshot().db; "
+           "assert(d.enabled and d.pending == 2 and d.peak_pending >= 2 and #d.workers == 1 and d.workers[1] == 2); "
+           "d.workers[1] = 0; assert(cpp.db_stats().workers[1] == 2)");
     Run(L, "check_retry_pending(1)");
     CHECK(engine.ReloadModule("common.async"));
     DispatchOne(db);
     CHECK(db.Pending() == 1);
     Run(L, "check_retry_pending(1)");
     Drain(db);
+    Run(L, "local d = cpp.db_stats(); assert(d.pending == 0 and d.peak_pending >= 2 and d.workers[1] == 0)");
     Run(L, "assert(loaded_conn == 1 and async.pending() == 0); change_progress()");
     CHECK(timers.NextExpireInMs(game::core::TimeUtil::SteadyMs(), 300000) > 179000);
     CHECK(timers.Tick(game::core::TimeUtil::SteadyMs() + 240001) == 1);
     CHECK(db.Pending() == 1);
-    CHECK(engine.ReloadModule("gamesvr.player"));
-    CHECK(engine.ReloadModule("gamesvr.player_base"));
-    CHECK(engine.ReloadModule("gamesvr.player_wallet"));
-    CHECK(engine.ReloadModule("common.autosave"));
+    CHECK(engine.ReloadModules({"gamesvr.player", "gamesvr.player_base",
+                                "gamesvr.player_wallet", "common.autosave"}));
     Run(L, "change_during_save()");
     Drain(db);
     const SqlParams key{kBase + 1};
@@ -279,7 +300,7 @@ void TestPlayers(DBProxy& db, MysqlConn& control) {
     Run(L, "assert(PlayerBase.get(uid,'server_id') == sid)");
     Run(L, "lose_save_response()");
     Drain(db);
-    Run(L, "local w = G.State.players[uid].wallet_record; assert(not w.dirty and not w.saving and not w.verify)");
+    Run(L, "local w = G.State.players[uid].modules.wallet.record; assert(not w.dirty and not w.saving and not w.verify)");
     CHECK(read_gold() == "25");
     // 模拟另一写入方变更未提交的列，实际读库确认部分 UPDATE 不会覆盖它们。
     auto check_progress = [&](std::string_view level, std::string_view exp, std::string_view gold) {

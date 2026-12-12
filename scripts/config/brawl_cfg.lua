@@ -1,11 +1,7 @@
--- ============================================================================
--- 《都市搞笑动物大乱斗》M1 只读配置表（与 sql/cfg_seed.sql 保持一一对应）
--- 供服务端在尚未接入 game_cfg_db 加载器前直接 require("config.brawl_cfg") 使用。
--- ============================================================================
-
+-- 脚本热更先构建独立候选表。配置数据热更始终写入业务持有的已发布根表。
 local M = {}
 
-M.CONST = {
+local CONST = {
     MAX_LEVEL = 30,
     STAMINA_MAX = 100,
     STAMINA_RECOVER_SEC = 360, -- 每 6 分钟回复 1 点
@@ -17,82 +13,216 @@ M.CONST = {
 }
 
 -- 池空保底属性强化 ID（复用三选一协议）
-M.FALLBACK_BOOSTS = {
+local FALLBACK_BOOSTS = {
     [9001] = { id = 9001, name = "肌肉突击训练", field = "base_str", delta = 4 },
     [9002] = { id = 9002, name = "早高峰闪避课", field = "base_agi", delta = 4 },
     [9003] = { id = 9003, name = "百米抢座冲刺", field = "base_spd", delta = 4 },
     [9004] = { id = 9004, name = "疯狂贴秋膘",   field = "base_hp_max", delta = 35 },
 }
 
-M.SPECIES = {
-    [1] = { species_id = 1, name = "摸鱼三花猫", init_hp = 112, init_str = 9,  init_agi = 9,  init_spd = 9  },
-    [2] = { species_id = 2, name = "暴躁大橘猫", init_hp = 100, init_str = 12, init_agi = 9,  init_spd = 9  },
-    [3] = { species_id = 3, name = "社畜狸花猫", init_hp = 100, init_str = 10, init_agi = 10, init_spd = 10 },
-    [4] = { species_id = 4, name = "拆家奶牛猫", init_hp = 94,  init_str = 9,  init_agi = 11, init_spd = 12 },
-    [5] = { species_id = 5, name = "广场舞白猫", init_hp = 98,  init_str = 10, init_agi = 12, init_spd = 10 },
-    [6] = { species_id = 6, name = "扛把子黑猫", init_hp = 104, init_str = 13, init_agi = 8,  init_spd = 8  },
-}
+local INT_MAX = 2147483647
 
-M.LEVEL_EXP = {}
-do
-    local early = { [1] = 30, [2] = 50, [3] = 80, [4] = 110 }
-    for lv = 1, M.CONST.MAX_LEVEL do
-        local need = 0
-        if lv < M.CONST.MAX_LEVEL then
-            need = early[lv] or (100 + (lv - 4) * 45)
-        end
-        M.LEVEL_EXP[lv] = {
-            level = lv,
-            need_exp = need,
-            hp_gain = lv == 1 and 0 or 15,
-            stat_points = lv == 1 and 0 or 6,
-            pick_count = lv == 1 and 0 or 1,
-        }
+local function integer(row, path, field, min, max)
+    local value = row[field]
+    min, max = min or 0, max or INT_MAX
+    if math.type(value) ~= "integer" or value < min or value > max then
+        error(string.format("%s.%s expected integer in [%d, %d], got %s",
+            path, field, min, max, tostring(value)), 0)
+    end
+    return value
+end
+
+local function text(row, path, field, limit, allow_empty)
+    local value = row[field]
+    local len = type(value) == "string" and utf8.len(value)
+    if not len or len > limit or (len == 0 and not allow_empty) then
+        error(string.format("%s.%s expected UTF-8 text of length %d..%d",
+            path, field, allow_empty and 0 or 1, limit), 0)
+    end
+    return value
+end
+
+-- 不依赖数据库返回顺序，也不与调用方共享可修改的行。
+local function index(raw, name, key, lo, hi, validate)
+    local rows = raw[name]
+    if type(rows) ~= "table" then error(name .. " missing table", 0) end
+    local count = 0
+    for i in pairs(rows) do
+        if math.type(i) ~= "integer" or i < 1 then error(name .. " expected array", 0) end
+        count = count + 1
+    end
+    local result = {}
+    for i = 1, count do
+        local src = rows[i]
+        if type(src) ~= "table" then error(name .. " missing row " .. i, 0) end
+        local id = integer(src, name .. " row " .. i, key, lo, hi)
+        local path = string.format("%s[%d]", name, id)
+        if result[id] then error(path .. " duplicate " .. key, 0) end
+        local row = {}
+        for field, value in pairs(src) do row[field] = value end
+        validate(row, path)
+        result[id] = row
+    end
+    return result
+end
+
+local function require_ids(rows, name, first, last)
+    for id = first, last or first do
+        if not rows[id] then error(string.format("%s missing ID %d", name, id), 0) end
     end
 end
 
-M.WEAPONS = {
-    [1001] = { weapon_id = 1001, name = "卷起来的招聘传单", category = 2, base_dmg = 18, attr_scale_bp = 12000, hit_mod_bp = 500,   max_uses = 0, effect_type = 0,  effect_prob_bp = 0,     effect_val = 0,    effect_val2 = 0,     drop_weight = 0   },
-    [1002] = { weapon_id = 1002, name = "共享单车车座",     category = 4, base_dmg = 28, attr_scale_bp = 14000, hit_mod_bp = 0,     max_uses = 2, effect_type = 1,  effect_prob_bp = 2500,  effect_val = 1,    effect_val2 = 0,     drop_weight = 100 },
-    [1003] = { weapon_id = 1003, name = "路边塑料折凳",     category = 2, base_dmg = 22, attr_scale_bp = 12500, hit_mod_bp = 200,   max_uses = 0, effect_type = 2,  effect_prob_bp = 10000, effect_val = 1500, effect_val2 = 0,     drop_weight = 100 },
-    [1004] = { weapon_id = 1004, name = "隔夜螺蛳粉",       category = 2, base_dmg = 20, attr_scale_bp = 11500, hit_mod_bp = 300,   max_uses = 0, effect_type = 3,  effect_prob_bp = 10000, effect_val = 2,    effect_val2 = 600,   drop_weight = 100 },
-    [1005] = { weapon_id = 1005, name = "尖叫鸡",           category = 1, base_dmg = 12, attr_scale_bp = 8000,  hit_mod_bp = 1000,  max_uses = 0, effect_type = 4,  effect_prob_bp = 5000,  effect_val = 0,    effect_val2 = 0,     drop_weight = 100 },
-    [1006] = { weapon_id = 1006, name = "老板画的大饼",     category = 1, base_dmg = 42, attr_scale_bp = 16000, hit_mod_bp = -1500, max_uses = 0, effect_type = 5,  effect_prob_bp = 10000, effect_val = 4000, effect_val2 = 0,     drop_weight = 90  },
-    [1007] = { weapon_id = 1007, name = "外卖保温箱",       category = 1, base_dmg = 34, attr_scale_bp = 14500, hit_mod_bp = -300,  max_uses = 0, effect_type = 6,  effect_prob_bp = 10000, effect_val = 5000, effect_val2 = 0,     drop_weight = 95  },
-    [1008] = { weapon_id = 1008, name = "广场舞双扇",       category = 3, base_dmg = 15, attr_scale_bp = 11000, hit_mod_bp = 500,   max_uses = 0, effect_type = 7,  effect_prob_bp = 10000, effect_val = 3500, effect_val2 = 0,     drop_weight = 100 },
-    [1009] = { weapon_id = 1009, name = "激光逗猫笔",       category = 3, base_dmg = 22, attr_scale_bp = 12500, hit_mod_bp = 800,   max_uses = 0, effect_type = 8,  effect_prob_bp = 10000, effect_val = 2500, effect_val2 = 0,     drop_weight = 100 },
-    [1010] = { weapon_id = 1010, name = "高空冰美式",       category = 4, base_dmg = 14, attr_scale_bp = 9000,  hit_mod_bp = 500,   max_uses = 1, effect_type = 9,  effect_prob_bp = 10000, effect_val = 2,    effect_val2 = 3,     drop_weight = 95  },
-    [1011] = { weapon_id = 1011, name = "过期五仁月饼",     category = 4, base_dmg = 32, attr_scale_bp = 13500, hit_mod_bp = 0,     max_uses = 1, effect_type = 10, effect_prob_bp = 10000, effect_val = 2,    effect_val2 = 0,     drop_weight = 90  },
-    [1012] = { weapon_id = 1012, name = "物业防爆钢叉",     category = 1, base_dmg = 38, attr_scale_bp = 15000, hit_mod_bp = 0,     max_uses = 0, effect_type = 11, effect_prob_bp = 10000, effect_val = 3000, effect_val2 = 20000, drop_weight = 70  },
-    [1013] = { weapon_id = 1013, name = "地铁皮搋子",       category = 2, base_dmg = 19, attr_scale_bp = 11500, hit_mod_bp = 400,   max_uses = 0, effect_type = 12, effect_prob_bp = 3500,  effect_val = 0,    effect_val2 = 0,     drop_weight = 95  },
-    [1014] = { weapon_id = 1014, name = "城中村平底锅",     category = 2, base_dmg = 24, attr_scale_bp = 13000, hit_mod_bp = 200,   max_uses = 0, effect_type = 13, effect_prob_bp = 10000, effect_val = 3500, effect_val2 = 0,     drop_weight = 100 },
-    [1015] = { weapon_id = 1015, name = "甩飞蓝牙耳机盒",   category = 1, base_dmg = 36, attr_scale_bp = 15500, hit_mod_bp = -800,  max_uses = 0, effect_type = 14, effect_prob_bp = 10000, effect_val = 10,   effect_val2 = 0,     drop_weight = 95  },
-}
+local function validate_species(row, path)
+    text(row, path, "name", 32)
+    text(row, path, "slogan", 128, true)
+    for _, field in ipairs({"init_hp", "init_str", "init_agi", "init_spd"}) do
+        integer(row, path, field, 1)
+    end
+end
 
-M.SKILLS = {
-    [2001] = { skill_id = 2001, name = "泰山压顶",   skill_type = 1, cooldown = 4, max_triggers = 0, trigger_prob_bp = 2500,  effect_type = 1,  param1 = 19000, param2 = 0,    drop_weight = 80  },
-    [2002] = { skill_id = 2002, name = "狂风猫猫拳", skill_type = 1, cooldown = 3, max_triggers = 0, trigger_prob_bp = 2500,  effect_type = 2,  param1 = 5500,  param2 = 3,    drop_weight = 95  },
-    [2003] = { skill_id = 2003, name = "现场躺平",   skill_type = 2, cooldown = 0, max_triggers = 1, trigger_prob_bp = 6500,  effect_type = 3,  param1 = 3000,  param2 = 0,    drop_weight = 85  },
-    [2004] = { skill_id = 2004, name = "顺手牵羊",   skill_type = 1, cooldown = 3, max_triggers = 0, trigger_prob_bp = 2500,  effect_type = 4,  param1 = 8000,  param2 = 0,    drop_weight = 95  },
-    [2005] = { skill_id = 2005, name = "掀桌狂扔",   skill_type = 2, cooldown = 0, max_triggers = 2, trigger_prob_bp = 2000,  effect_type = 5,  param1 = 22000, param2 = 0,    drop_weight = 95  },
-    [2006] = { skill_id = 2006, name = "撸铁猛兽",   skill_type = 3, cooldown = 0, max_triggers = 0, trigger_prob_bp = 10000, effect_type = 6,  param1 = 1,     param2 = 1500, drop_weight = 100 },
-    [2007] = { skill_id = 2007, name = "早高峰闪避", skill_type = 3, cooldown = 0, max_triggers = 0, trigger_prob_bp = 10000, effect_type = 7,  param1 = 1200,  param2 = 1000, drop_weight = 100 },
-    [2008] = { skill_id = 2008, name = "疯狂连点",   skill_type = 3, cooldown = 0, max_triggers = 0, trigger_prob_bp = 10000, effect_type = 8,  param1 = 1500,  param2 = 0,    drop_weight = 100 },
-    [2009] = { skill_id = 2009, name = "记仇小本本", skill_type = 3, cooldown = 0, max_triggers = 0, trigger_prob_bp = 10000, effect_type = 9,  param1 = 1500,  param2 = 2500, drop_weight = 100 },
-    [2010] = { skill_id = 2010, name = "疯狂炫饭",   skill_type = 1, cooldown = 3, max_triggers = 0, trigger_prob_bp = 2500,  effect_type = 10, param1 = 11000, param2 = 6000, drop_weight = 95  },
-}
+local function validate_level(row, path)
+    if row.level == CONST.MAX_LEVEL then
+        integer(row, path, "need_exp", 0, 0)
+    else
+        integer(row, path, "need_exp", 1, math.maxinteger)
+    end
+    integer(row, path, "hp_gain")
+    -- 属性点逐点随机分配，限制单次在主线程执行的循环次数。
+    integer(row, path, "stat_points", 0, 10000)
+    integer(row, path, "pick_count")
+end
 
-M.PVE_STAGES = {
-    [1]  = { stage_id = 1,  boss_name = "早点摊蹭饭流浪橘",     boss_species_id = 2, boss_level = 1,  boss_hp = 65,  boss_str = 7,  boss_agi = 6,  boss_spd = 6,  weapons = { 1001 },                     skills = {},                               win_exp = 30, first_clear_exp = 40,  lose_exp = 12 },
-    [2]  = { stage_id = 2,  boss_name = "小区保安大狸花",       boss_species_id = 3, boss_level = 2,  boss_hp = 95,  boss_str = 10, boss_agi = 9,  boss_spd = 9,  weapons = { 1001, 1002 },               skills = {},                               win_exp = 32, first_clear_exp = 45,  lose_exp = 12 },
-    [3]  = { stage_id = 3,  boss_name = "夜市螺蛳粉三花摊主",   boss_species_id = 1, boss_level = 4,  boss_hp = 135, boss_str = 13, boss_agi = 12, boss_spd = 11, weapons = { 1004, 1014 },               skills = { 2010 },                         win_exp = 35, first_clear_exp = 55,  lose_exp = 14 },
-    [4]  = { stage_id = 4,  boss_name = "公园甩鞭广场舞白猫",   boss_species_id = 5, boss_level = 6,  boss_hp = 170, boss_str = 15, boss_agi = 16, boss_spd = 15, weapons = { 1005, 1008 },               skills = { 2008 },                         win_exp = 40, first_clear_exp = 65,  lose_exp = 15 },
-    [5]  = { stage_id = 5,  boss_name = "地铁挤门王奶牛猫",     boss_species_id = 4, boss_level = 8,  boss_hp = 210, boss_str = 17, boss_agi = 19, boss_spd = 21, weapons = { 1013, 1010 },               skills = { 2007, 2004 },                   win_exp = 45, first_clear_exp = 75,  lose_exp = 16 },
-    [6]  = { stage_id = 6,  boss_name = "健身私教黑猫拳王",     boss_species_id = 6, boss_level = 10, boss_hp = 265, boss_str = 26, boss_agi = 15, boss_spd = 16, weapons = { 1006, 1007 },               skills = { 2006, 2005 },                   win_exp = 50, first_clear_exp = 90,  lose_exp = 18 },
-    [7]  = { stage_id = 7,  boss_name = "摸鱼总监睡衣三花",     boss_species_id = 1, boss_level = 12, boss_hp = 330, boss_str = 22, boss_agi = 20, boss_spd = 18, weapons = { 1006, 1003, 1011 },         skills = { 2003, 2009 },                   win_exp = 55, first_clear_exp = 105, lose_exp = 20 },
-    [8]  = { stage_id = 8,  boss_name = "菜场砍价战神白猫姨",   boss_species_id = 5, boss_level = 15, boss_hp = 385, boss_str = 26, boss_agi = 28, boss_spd = 26, weapons = { 1008, 1009, 1015 },         skills = { 2002, 2008, 2005 },             win_exp = 62, first_clear_exp = 120, lose_exp = 22 },
-    [9]  = { stage_id = 9,  boss_name = "城中村包租婆大胖橘",   boss_species_id = 2, boss_level = 18, boss_hp = 460, boss_str = 33, boss_agi = 26, boss_spd = 24, weapons = { 1012, 1014, 1004 },         skills = { 2001, 2003, 2010 },             win_exp = 70, first_clear_exp = 140, lose_exp = 25 },
-    [10] = { stage_id = 10, boss_name = "整条街老大·金链黑猫",  boss_species_id = 6, boss_level = 20, boss_hp = 540, boss_str = 38, boss_agi = 34, boss_spd = 32, weapons = { 1012, 1006, 1002, 1013 },   skills = { 2001, 2002, 2003, 2004, 2009 }, win_exp = 80, first_clear_exp = 180, lose_exp = 30 },
-}
+local function validate_weapon(row, path)
+    text(row, path, "name", 32)
+    text(row, path, "flavor_text", 128, true)
+    integer(row, path, "category", 1, 4)
+    integer(row, path, "base_dmg")
+    integer(row, path, "attr_scale_bp")
+    integer(row, path, "hit_mod_bp", -10000, 10000)
+    integer(row, path, "max_uses")
+    integer(row, path, "effect_prob_bp", 0, 10000)
+    integer(row, path, "drop_weight")
+    local effect = integer(row, path, "effect_type", 0, 14)
+    integer(row, path, "effect_val")
+    integer(row, path, "effect_val2")
+    -- 战斗引擎以 1004 记录中毒事件。连击次数必须是有效的闭区间。
+    if (effect == 3) ~= (row.weapon_id == 1004) then
+        error(path .. ".effect_type poison is bound to weapon 1004", 0)
+    end
+    if effect == 9 then
+        local low = integer(row, path, "effect_val", 1, CONST.MAX_BATTLE_ROUNDS)
+        integer(row, path, "effect_val2", low, CONST.MAX_BATTLE_ROUNDS)
+    elseif effect == 3 then
+        integer(row, path, "effect_val", 1)
+        integer(row, path, "effect_val2", 0, 10000)
+    elseif effect == 2 or effect == 6 or effect == 7 or effect == 8 or effect == 11 or effect == 13 then
+        integer(row, path, "effect_val", 0, 10000)
+    end
+end
+
+-- 主动、触发被动、常驻被动由不同分支处理。两项触发被动在引擎中按技能 ID 查找。
+local skill_types = {1, 1, 2, 1, 2, 3, 3, 3, 3, 1}
+local function validate_skill(row, path)
+    text(row, path, "name", 32)
+    text(row, path, "flavor_text", 128, true)
+    local effect = integer(row, path, "effect_type", 1, #skill_types)
+    if integer(row, path, "skill_type", 1, 3) ~= skill_types[effect] then
+        error(path .. ".skill_type incompatible with effect_type " .. effect, 0)
+    end
+    if (effect == 3) ~= (row.skill_id == 2003) or (effect == 5) ~= (row.skill_id == 2005) then
+        error(path .. ".effect_type invalid passive skill ID (expected 2003 or 2005)", 0)
+    end
+    integer(row, path, "cooldown")
+    integer(row, path, "max_triggers")
+    integer(row, path, "trigger_prob_bp", 0, 10000)
+    integer(row, path, "param1", 0, (effect == 3 or (effect >= 7 and effect <= 9)) and 10000 or INT_MAX)
+    if effect == 2 then
+        integer(row, path, "param2", 1, CONST.MAX_BATTLE_ROUNDS)
+    else
+        integer(row, path, "param2", 0, effect == 10 and 10000 or INT_MAX)
+    end
+    integer(row, path, "drop_weight")
+end
+
+-- 保留策划填写的出场顺序。追加分隔符使首尾空项和连续逗号也能被检测到。
+local function parse_ids(row, path, field, entries)
+    local csv = text(row, path, field, 128, true)
+    local ids, seen = {}, {}
+    if csv == "" then return ids end
+    for token in (csv .. ","):gmatch("([^,]*),") do
+        local digits = token:match("^%s*(%d+)%s*$")
+        local id = digits and math.tointeger(digits)
+        if not id or not entries[id] then
+            error(string.format("%s.%s invalid ID '%s'", path, field, token), 0)
+        end
+        if seen[id] then error(path .. "." .. field .. " duplicate ID " .. id, 0) end
+        seen[id] = true
+        ids[#ids + 1] = id
+    end
+    return ids
+end
+
+local function keep_published_ids(old, new, name)
+    -- 离线玩家也可能持有这些条目或待选项。停投只调整权重，不能直接热删。
+    if not old then return end
+    for id in pairs(old) do
+        if not new[id] then error(string.format("%s cannot remove published ID %d", name, id), 0) end
+    end
+end
+
+local function publish(target, raw)
+    if type(raw) ~= "table" then error("expected config tables", 0) end
+    local species = index(raw, "s_species", "species_id", 1, 6, validate_species)
+    local levels = index(raw, "s_level_exp", "level", 1, CONST.MAX_LEVEL, validate_level)
+    local weapons = index(raw, "s_weapon", "weapon_id", 1001, 1999, validate_weapon)
+    local skills = index(raw, "s_skill", "skill_id", 2001, 2999, validate_skill)
+    require_ids(species, "s_species", 1, 6)
+    require_ids(levels, "s_level_exp", 1, CONST.MAX_LEVEL)
+    require_ids(weapons, "s_weapon", CONST.INIT_WEAPON_ID)
+    require_ids(weapons, "s_weapon", 1004)
+    require_ids(skills, "s_skill", 2003)
+    require_ids(skills, "s_skill", 2005)
+    local active = package.loaded["config.brawl_cfg"] or target
+    keep_published_ids(active.WEAPONS, weapons, "s_weapon")
+    keep_published_ids(active.SKILLS, skills, "s_skill")
+    -- PvP 机器人从正权重武器中抽取附加武器。
+    local has_drops = false
+    for _, w in pairs(weapons) do
+        if w.drop_weight > 0 then has_drops = true; break end
+    end
+    if not has_drops then error("s_weapon requires a positive drop_weight", 0) end
+
+    local stages = index(raw, "s_pve_stage", "stage_id", 1, 10, function(row, path)
+        text(row, path, "boss_name", 32)
+        -- 物种和等级已检查为从 1 开始的连续主键。
+        integer(row, path, "boss_species_id", 1, #species)
+        integer(row, path, "boss_level", 1, #levels)
+        for _, field in ipairs({"boss_hp", "boss_str", "boss_agi", "boss_spd"}) do
+            integer(row, path, field, 1)
+        end
+        for _, field in ipairs({"win_exp", "first_clear_exp", "lose_exp"}) do
+            integer(row, path, field)
+        end
+        row.weapons = parse_ids(row, path, "weapon_csv", weapons)
+        row.skills = parse_ids(row, path, "skill_csv", skills)
+    end)
+    require_ids(stages, "s_pve_stage", 1, 10)
+
+    -- 所有检查和转换已完成，切换期间不让出主线程，已 require 的模块沿用同一个根表。
+    target.SPECIES, target.LEVEL_EXP, target.WEAPONS = species, levels, weapons
+    target.SKILLS, target.PVE_STAGES = skills, stages
+    return true
+end
+
+local ok, err = pcall(publish, M, cpp.config_tables())
+if not ok then
+    local stage = package.loaded["config.brawl_cfg"] and "Lua reload" or "Startup"
+    error("[Config] " .. stage .. " rejected: " .. tostring(err), 0)
+end
+M.CONST, M.FALLBACK_BOOSTS = CONST, FALLBACK_BOOSTS
+
+function M.reload(raw)
+    return publish(require("config.brawl_cfg"), raw)
+end
 
 return M

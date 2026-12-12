@@ -208,6 +208,24 @@ struct LuaEngine::Database {
     game::idgen::IdAllocator ids;
 };
 
+int LuaEngine::L_DbStats(lua_State* L) {
+    const auto& db = FromLua(L)->db_;
+    lua_createtable(L, 0, 4);
+    lua_pushboolean(L, db != nullptr); lua_setfield(L, -2, "enabled");
+    lua_pushinteger(L, db ? db->proxy.Pending() : 0); lua_setfield(L, -2, "pending");
+    lua_pushinteger(L, db ? db->proxy.PeakPending() : 0); lua_setfield(L, -2, "peak_pending");
+    lua_newtable(L);
+    if (db) {
+        lua_Integer index = 1;
+        for (const auto pending : db->proxy.PendingByWorker()) {
+            lua_pushinteger(L, pending);
+            lua_rawseti(L, -2, index++);
+        }
+    }
+    lua_setfield(L, -2, "workers");
+    return 1;
+}
+
 LuaEngine::LuaEngine() {
     game::db::generated::RegisterSnapshots([this](const SnapshotTable& table) {
         if (!RegisterSnapshotTable(table)) throw std::logic_error("Invalid generated table " + table.name);
@@ -628,6 +646,25 @@ std::string BytesToHex(std::string_view raw) {
     return out;
 }
 
+constexpr game::db::SqlTemplate kInsertReplay =
+    "INSERT INTO `d_battle_replay` (`replay_id`, `created_at`, `payload_hex`) VALUES (?, ?, ?)";
+
+const char* EncodeReplay(lua_State* L, int index, std::string& hex) {
+    std::string err, bytes;
+    auto msg = ReadProto(L, index, client::BattleReplay::default_instance(), err);
+    if (!msg) return "invalid_payload";
+    if (!msg->SerializeToString(&bytes)) return "serialize_failed";
+    if (bytes.size() > 7000) return "replay_too_large";
+    hex = BytesToHex(bytes);
+    return nullptr;
+}
+
+// 列表、按 ID 读取和物理清理共用同一条过期边界。
+int64_t BattleCutoff() {
+    constexpr int64_t kRetentionSec = 7 * 86400;
+    return game::core::TimeUtil::NowSec() - kRetentionSec;
+}
+
 bool HexToBytes(std::string_view hex, std::string& out) {
     if (hex.size() % 2 != 0) return false;
     auto nib = [](char c) -> int {
@@ -720,7 +757,7 @@ int LuaEngine::L_DbInsertBattleRecord(lua_State* L) {
     std::string opp_name, summary;
     if (!ReadTableInt(L, 1, "record_id", rid) || rid <= 0 ||
         !ReadTableInt(L, 1, "owner_uid", owner) || owner <= 0 ||
-        !ReadTableInt(L, 1, "replay_id", rep_id) ||
+        !ReadTableInt(L, 1, "replay_id", rep_id) || rep_id <= 0 ||
         !ReadTableInt(L, 1, "battle_type", btype) ||
         !ReadTableInt(L, 1, "is_attacker", is_atk) ||
         !ReadTableInt(L, 1, "opponent_uid", opp_uid) ||
@@ -742,11 +779,22 @@ int LuaEngine::L_DbInsertBattleRecord(lua_State* L) {
         "`opponent_power`, `is_win`, `can_revenge`, `revenge_expire_at`, `created_at`, `summary_text`) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-    lua_pushvalue(L, 2);
-    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    // PVE 在玩家分片上先存正文再存摘要。同一玩家紧接着查列表和回放时按 FIFO 排在写入之后。
+    std::vector<game::db::SqlStatement> inserts;
+    if (btype == client::BATTLE_TYPE_PVE) {
+        lua_getfield(L, 1, "replay");
+        if (!lua_istable(L, -1)) return Reject(L, "missing_replay");
+        std::string hex;
+        if (const auto* error = EncodeReplay(L, lua_gettop(L), hex)) return Reject(L, error);
+        lua_pop(L, 1);
+        inserts.push_back({kInsertReplay, {rep_id, created, std::move(hex)}});
+    }
     game::db::SqlParams params{rid, owner, rep_id, btype, is_atk, opp_uid, opp_name,
                                opp_sp, opp_lv, opp_pow, is_win, can_rev, rev_exp, created, summary};
-    const auto status = engine->db_->proxy.AsyncExecute(owner, kInsertSql, std::move(params),
+    inserts.push_back({kInsertSql, std::move(params)});
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncInsertRows(owner, std::move(inserts),
         [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
             if (weak.expired()) return;
             auto* state = engine->L_;
@@ -804,11 +852,11 @@ int LuaEngine::L_DbLoadBattleRecords(lua_State* L) {
         "SELECT `record_id`, `replay_id`, `battle_type`, `is_attacker`, `opponent_uid`, `opponent_name`, "
         "`opponent_species_id`, `opponent_level`, `opponent_power`, `is_win`, `can_revenge`, "
         "`revenge_expire_at`, `created_at`, `summary_text` FROM `d_battle_record` "
-        "WHERE `owner_uid` = ? ORDER BY `created_at` DESC, `record_id` DESC LIMIT ?";
+        "WHERE `owner_uid` = ? AND `created_at` > ? ORDER BY `created_at` DESC, `record_id` DESC LIMIT ?";
 
     lua_pushvalue(L, 3);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    const auto status = engine->db_->proxy.AsyncQuery(owner, kSelectSql, {owner, limit},
+    const auto status = engine->db_->proxy.AsyncQuery(owner, kSelectSql, {owner, BattleCutoff(), limit},
         [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
             if (weak.expired()) return;
             auto* state = engine->L_;
@@ -872,20 +920,12 @@ int LuaEngine::L_DbInsertBattleReplay(lua_State* L) {
     const auto created_at = lua_tointeger(L, 2);
     if (replay_id <= 0 || created_at < 0) return Reject(L, "invalid_argument");
 
-    std::string err;
-    auto msg = ReadProto(L, 3, client::BattleReplay::default_instance(), err);
-    if (!msg) return Reject(L, "invalid_payload");
-    std::string bytes;
-    if (!msg->SerializeToString(&bytes)) return Reject(L, "serialize_failed");
-    std::string hex = BytesToHex(bytes);
-    if (hex.size() > 14000) return Reject(L, "replay_too_large");
-
-    constexpr game::db::SqlTemplate kInsertSql =
-        "INSERT INTO `d_battle_replay` (`replay_id`, `created_at`, `payload_hex`) VALUES (?, ?, ?)";
+    std::string hex;
+    if (const auto* error = EncodeReplay(L, 3, hex)) return Reject(L, error);
     lua_pushvalue(L, 4);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
     const auto status = engine->db_->proxy.AsyncExecute(
-        replay_id, kInsertSql, {replay_id, created_at, std::move(hex)},
+        replay_id, kInsertReplay, {replay_id, created_at, std::move(hex)},
         [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
             if (weak.expired()) return;
             auto* state = engine->L_;
@@ -904,16 +944,17 @@ int LuaEngine::L_DbInsertBattleReplay(lua_State* L) {
 int LuaEngine::L_DbLoadBattleReplay(lua_State* L) {
     auto* engine = FromLua(L);
     if (!engine || !engine->db_) return Reject(L, "db_disabled");
-    if (lua_gettop(L) != 2 || !lua_isinteger(L, 1) || !lua_isfunction(L, 2))
+    if (lua_gettop(L) != 3 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) || !lua_isfunction(L, 3))
         return Reject(L, "invalid_argument");
-    const auto replay_id = lua_tointeger(L, 1);
-    if (replay_id <= 0) return Reject(L, "invalid_argument");
+    const auto owner = lua_tointeger(L, 1);
+    const auto replay_id = lua_tointeger(L, 2);
+    if (owner <= 0 || replay_id <= 0) return Reject(L, "invalid_argument");
 
     constexpr game::db::SqlTemplate kSelectSql =
-        "SELECT `payload_hex` FROM `d_battle_replay` WHERE `replay_id` = ?";
-    lua_pushvalue(L, 2);
+        "SELECT `payload_hex` FROM `d_battle_replay` WHERE `replay_id` = ? AND `created_at` > ?";
+    lua_pushvalue(L, 3);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    const auto status = engine->db_->proxy.AsyncQuery(replay_id, kSelectSql, {replay_id},
+    const auto status = engine->db_->proxy.AsyncQuery(owner, kSelectSql, {replay_id, BattleCutoff()},
         [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
             if (weak.expired()) return;
             auto* state = engine->L_;
@@ -953,6 +994,36 @@ int LuaEngine::L_DbLoadBattleReplay(lua_State* L) {
             }
             lua_pushinteger(state, 0);
             engine->ProtectedCall(3, 0, "db_load_battle_replay");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbPruneBattleHistory(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || lua_type(L, 1) != LUA_TSTRING || !lua_isfunction(L, 2))
+        return Reject(L, "invalid_argument");
+    const auto kind = ReadString(L, 1);
+    if (kind != "records" && kind != "replays") return Reject(L, "invalid_argument");
+    constexpr game::db::SqlTemplate records =
+        "DELETE FROM `d_battle_record` WHERE `created_at` <= ? ORDER BY `created_at`, `record_id` LIMIT ?";
+    constexpr game::db::SqlTemplate replays =
+        "DELETE FROM `d_battle_replay` WHERE `created_at` <= ? ORDER BY `created_at`, `replay_id` LIMIT ?";
+    constexpr int64_t kBatch = 500;
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        0, kind == "records" ? records : replays, {BattleCutoff(), kBatch},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            lua_pushinteger(state, r.ok ? r.affected_rows : r.error_code);
+            lua_pushboolean(state, r.ok && r.affected_rows == kBatch);
+            engine->ProtectedCall(3, 0, "db_prune_battle_history");
         });
     return FinishSubmit(L, ref, status);
 }

@@ -46,6 +46,7 @@ bool DBProxy::Start(const DBProxyConfig& config) {
     }
 
     state_ = State::kStarting;
+    peak_pending_ = 0;
     try {
         workers_.reserve(config.worker_count);
         for (size_t i = 0; i < config.worker_count; ++i) {
@@ -100,6 +101,7 @@ SubmitStatus DBProxy::Submit(int64_t shard_key, Operation op, DBCallback callbac
     }
     ++worker.pending;
     ++pending_;
+    peak_pending_ = std::max(peak_pending_, pending_);
     worker.wake.notify_one();
     constexpr size_t kBacklogWarnThreshold = 1024;
     if (worker.pending >= kBacklogWarnThreshold) {
@@ -166,6 +168,14 @@ void DBProxy::WorkerLoop(Worker& worker, MysqlConfig config, uint32_t keepalive_
         std::lock_guard done_lock(completed_mutex_);
         completed_.push_back({&worker, std::move(request.callback), std::move(result)});
     }
+}
+
+// 和 Pending() 一样只读主线程计数，不访问工作线程队列。
+std::vector<size_t> DBProxy::PendingByWorker() const {
+    std::vector<size_t> counts;
+    counts.reserve(workers_.size());
+    for (const auto& worker : workers_) counts.push_back(worker->pending);
+    return counts;
 }
 
 size_t DBProxy::Poll(size_t max_callbacks) {

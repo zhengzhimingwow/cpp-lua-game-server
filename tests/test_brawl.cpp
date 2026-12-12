@@ -1,6 +1,7 @@
 // 离线验证《都市搞笑动物大乱斗》M1 战斗引擎、升级三选一、体力懒恢复与真实 Protobuf 编解码。
 #include "client/messages.pb.h"
 #include "core/timer.h"
+#include "db/config_manager.h"
 #include "script/lua_engine.h"
 #include "script/lua_protobuf.h"
 
@@ -60,6 +61,13 @@ int main() {
     game::script::LuaEngine engine;
     CHECK(engine.Init(SCRIPT_DIR, "main.lua", nullptr, &timers));
     lua_State* L = engine.State();
+    const auto snapshot = engine.Config();
+    CHECK(snapshot && snapshot->version == 1);
+    CHECK(snapshot->Get<game::db::generated::SSpecies>().Rows().size() == 6);
+    const auto* first = snapshot->Get<game::db::generated::SPveStage>().Find(1);
+    CHECK(first && first->stage_id == 1);
+    Run(L, "assert(cpp.config_version() == 1)");
+    Run(L, "dofile('" TEST_SCRIPT_DIR "/test_config.lua')");
     lua_pushcfunction(L, &L_VerifyProto);
     lua_setglobal(L, "verify_proto");
 

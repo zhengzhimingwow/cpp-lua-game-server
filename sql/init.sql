@@ -107,14 +107,14 @@ CREATE TABLE IF NOT EXISTS `d_defense_snapshot` (
     KEY `idx_server_level` (`server_id`, `level`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='异步PvP防守快照表';
 
--- 7. 异步 PvP 攻守战报摘要表（每人按需分页拉取最近 30 条）
+-- 7. PVE 与异步 PvP 战报摘要表（每人按需拉取最近 30 条）
 CREATE TABLE IF NOT EXISTS `d_battle_record` (
     `record_id`           BIGINT       NOT NULL COMMENT '战报记录ID',
     `owner_uid`           BIGINT       NOT NULL COMMENT '该条记录所属玩家ID(分片键)',
     `replay_id`           BIGINT       NOT NULL DEFAULT 0 COMMENT '关联完整战报ID',
-    `battle_type`         INT          NOT NULL DEFAULT 0 COMMENT '2=异步PvP 3=复仇',
+    `battle_type`         INT          NOT NULL DEFAULT 0 COMMENT '1=PVE 2=异步PvP 3=复仇',
     `is_attacker`         INT          NOT NULL DEFAULT 0 COMMENT '1=攻方 0=守方',
-    `opponent_uid`        BIGINT       NOT NULL DEFAULT 0 COMMENT '对手UID(机器人为0)',
+    `opponent_uid`        BIGINT       NOT NULL DEFAULT 0 COMMENT '对手UID(关主或机器人为0)',
     `opponent_name`       VARCHAR(64)  NOT NULL COMMENT '对手名',
     `opponent_species_id` INT          NOT NULL DEFAULT 0 COMMENT '对手皮肤ID',
     `opponent_level`      INT          NOT NULL DEFAULT 0 COMMENT '对手等级',
@@ -125,10 +125,11 @@ CREATE TABLE IF NOT EXISTS `d_battle_record` (
     `created_at`          BIGINT       NOT NULL DEFAULT 0 COMMENT '战斗发生时间戳(UTC秒)',
     `summary_text`        VARCHAR(160) NOT NULL COMMENT '搞笑战报摘要文案',
     PRIMARY KEY (`record_id`),
-    KEY `idx_owner_time` (`owner_uid`, `created_at`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='异步PvP战报摘要表';
+    KEY `idx_owner_time` (`owner_uid`, `created_at`),
+    KEY `idx_created_at` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PVE与异步PvP战报摘要表';
 
--- 8. 异步 PvP 完整战报回放表（按 replay_id 按需拉取，存 Protobuf Hex 编码）
+-- 8. PVE 与异步 PvP 完整战报回放表（按 replay_id 按需拉取，存 Protobuf Hex 编码）
 CREATE TABLE IF NOT EXISTS `d_battle_replay` (
     `replay_id`   BIGINT         NOT NULL COMMENT '唯一战报ID',
     `created_at`  BIGINT         NOT NULL DEFAULT 0 COMMENT '生成时间戳(UTC秒)',

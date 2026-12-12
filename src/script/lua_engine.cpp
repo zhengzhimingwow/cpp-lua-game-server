@@ -1,7 +1,9 @@
 #include "script/lua_engine.h"
 
 #include "core/logger.h"
+#include "db/config_manager.h"
 
+#include <chrono>
 #include <climits>
 
 extern "C" {
@@ -49,6 +51,7 @@ bool LuaEngine::Init(const std::string& script_dir,
         return false;
     }
 
+    shutdown_ok_ = true;
     ws_server_ = ws_server;
     timers_ = timers;
     if (!InitProtocol()) return false;
@@ -60,6 +63,11 @@ bool LuaEngine::Init(const std::string& script_dir,
     }
     luaL_openlibs(L_);
     if (db) InitDatabase(*db);
+    configs_ = std::make_shared<game::db::ConfigManager>();
+    if (!configs_->Init(db)) {
+        Shutdown();
+        return false;
+    }
 
     // 把 C++ LuaEngine 指针存进 Lua Registry，供 C 函数回调取回
     lua_pushlightuserdata(L_, this);
@@ -102,11 +110,23 @@ bool LuaEngine::Init(const std::string& script_dir,
     }
     lua_pop(L_, 1);  // pop TracebackHandler
 
+    // 入口加载完成就承担清理责任，包括 OnInit 只完成部分模块的情况。
+    shutdown_pending_ = true;
+    if (!CallLifecycle("OnInit")) {
+        Shutdown();
+        return false;
+    }
     if (db && !PreloadUsers()) {
         LOG_ERROR("[Lua] Failed to preload player bases, aborting startup");
         Shutdown();
         return false;
     }
+    if (!CallLifecycle("OnStart")) {
+        Shutdown();
+        return false;
+    }
+    LOG_INFO("[Config] Published version=%lld source=%s",
+             static_cast<long long>(Config()->version), db ? "game_cfg_db" : "embedded_seed");
     LOG_INFO("[Lua] Lua 5.4 VM initialized successfully.");
     return true;
 }
@@ -114,6 +134,8 @@ bool LuaEngine::Init(const std::string& script_dir,
 void LuaEngine::Shutdown() {
     if (!L_) return;
 
+    OnShutdown();
+    configs_.reset();
     db_.reset();  // 初始化中途失败时，尚未派发的数据库回调随旧 VM 一起失效
     if (timers_) {
         for (const auto& [tid, ref] : timer_refs_) {
@@ -136,12 +158,16 @@ void LuaEngine::RegisterCppModule() {
         {"log_warn",         &LuaEngine::L_LogWarn},
         {"log_error",        &LuaEngine::L_LogError},
         {"log_audit",        &LuaEngine::L_LogAudit},
+        {"call_sync",        &LuaEngine::L_CallSync},
         {"send_proto",       &LuaEngine::L_SendProto},
         {"message_stats",    &LuaEngine::L_MessageStats},
+        {"take_message_window", &LuaEngine::L_TakeMessageWindow},
+        {"db_stats",         &LuaEngine::L_DbStats},
         {"close",            &LuaEngine::L_Close},
         {"now_sec",          &LuaEngine::L_NowSec},
         {"now_ms",           &LuaEngine::L_NowMs},
         {"steady_ms",        &LuaEngine::L_SteadyMs},
+        {"steady_us",        &LuaEngine::L_SteadyUs},
         {"get_datetime",     &LuaEngine::L_GetDateTime},
         {"get_date_int",     &LuaEngine::L_GetDateInt},
         {"is_same_day",      &LuaEngine::L_IsSameDay},
@@ -149,6 +175,8 @@ void LuaEngine::RegisterCppModule() {
         {"add_timer_once",   &LuaEngine::L_AddTimerOnce},
         {"add_timer_repeat", &LuaEngine::L_AddTimerRepeat},
         {"cancel_timer",     &LuaEngine::L_CancelTimer},
+        {"config_tables",    &LuaEngine::L_ConfigTables},
+        {"config_version",   &LuaEngine::L_ConfigVersion},
         {"db_insert_user",            &LuaEngine::L_DbInsertUser},
         {"db_load_arsenal",           &LuaEngine::L_DbLoadArsenal},
         {"db_insert_arsenal",         &LuaEngine::L_DbInsertArsenal},
@@ -158,6 +186,7 @@ void LuaEngine::RegisterCppModule() {
         {"db_load_battle_records",    &LuaEngine::L_DbLoadBattleRecords},
         {"db_insert_battle_replay",   &LuaEngine::L_DbInsertBattleReplay},
         {"db_load_battle_replay",     &LuaEngine::L_DbLoadBattleReplay},
+        {"db_prune_battle_history",   &LuaEngine::L_DbPruneBattleHistory},
         {"snapshot_tables",           &LuaEngine::L_SnapshotTables},
         {"db_load_record",   &LuaEngine::L_DbLoadRecord},
         {"db_save_record",   &LuaEngine::L_DbSaveRecord},
@@ -171,6 +200,21 @@ void LuaEngine::RegisterCppModule() {
     lua_pushboolean(L_, db_ != nullptr);
     lua_setfield(L_, -2, "db_enabled");
     lua_setglobal(L_, "cpp");
+}
+
+// 在发起方的 Lua 栈上执行通知。无 continuation 的 pcall 禁止监听器挂起外层业务协程。
+int LuaEngine::L_CallSync(lua_State* L) {
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    const int nargs = lua_gettop(L) - 1;
+    lua_pushcfunction(L, &LuaEngine::TracebackHandler);
+    lua_insert(L, 1);
+    if (lua_pcall(L, nargs, 0, 1) == LUA_OK) {
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    lua_pushboolean(L, 0);
+    lua_insert(L, -2);
+    return 2; // false, traceback
 }
 
 bool LuaEngine::PushGlobalFunc(const char* name) {
@@ -229,9 +273,25 @@ void LuaEngine::OnClockEvent(const char* lua_func_name, const game::core::DateTi
     ProtectedCall(1, 0, lua_func_name);
 }
 
+void LuaEngine::OnMonitor() {
+    if (PushGlobalFunc("OnMonitor")) ProtectedCall(0, 0, "OnMonitor");
+}
+
+bool LuaEngine::CallLifecycle(const char* name) {
+    if (!PushGlobalFunc(name)) return true;
+    if (!ProtectedCall(0, 1, name)) return false;
+    // Lua 无返回值时补 nil，仅显式返回布尔值 false 表示失败。
+    const bool ok = !lua_isboolean(L_, -1) || lua_toboolean(L_, -1);
+    lua_pop(L_, 1);
+    if (!ok) LOG_ERROR("[Lua] %s returned false", name);
+    return ok;
+}
+
 bool LuaEngine::OnShutdown() {
-    if (!PushGlobalFunc("OnShutdown")) return true;
-    return ProtectedCall(0, 0, "OnShutdown");
+    if (!shutdown_pending_) return shutdown_ok_;
+    shutdown_pending_ = false;
+    shutdown_ok_ = CallLifecycle("OnShutdown");
+    return shutdown_ok_;
 }
 
 int LuaEngine::FlushRecords() {
@@ -243,12 +303,19 @@ int LuaEngine::FlushRecords() {
 }
 
 bool LuaEngine::ReloadModule(const std::string& mod_name) {
-    if (!PushGlobalFunc("OnReload")) return false;
-    lua_pushlstring(L_, mod_name.data(), mod_name.size());
-    if (!ProtectedCall(1, 1, "OnReload")) {
-        return false;
+    return ReloadModules({mod_name});
+}
+
+bool LuaEngine::ReloadModules(const std::vector<std::string>& names) {
+    if (names.empty() || names.size() > INT_MAX || !PushGlobalFunc("OnReload")) return false;
+    lua_createtable(L_, static_cast<int>(names.size()), 0);
+    lua_Integer index = 1;
+    for (const auto& name : names) {
+        lua_pushlstring(L_, name.data(), name.size());
+        lua_rawseti(L_, -2, index++);
     }
-    bool ok = lua_toboolean(L_, -1) != 0;
+    if (!ProtectedCall(1, 1, "OnReload")) return false;
+    const bool ok = lua_isboolean(L_, -1) && lua_toboolean(L_, -1);
     lua_pop(L_, 1);
     return ok;
 }
@@ -317,6 +384,12 @@ int LuaEngine::L_NowMs(lua_State* L) {
 
 int LuaEngine::L_SteadyMs(lua_State* L) {
     lua_pushinteger(L, static_cast<lua_Integer>(game::core::TimeUtil::SteadyMs()));
+    return 1;
+}
+
+int LuaEngine::L_SteadyUs(lua_State* L) {
+    using namespace std::chrono;
+    lua_pushinteger(L, duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count());
     return 1;
 }
 
