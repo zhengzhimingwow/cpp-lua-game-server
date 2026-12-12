@@ -4,7 +4,7 @@
 #include "core/time_util.h"
 #include "core/timer.h"
 #include "db/snapshot_table.h"
-#include "net/tcp_server.h"
+#include "net/ws_server.h"
 
 #include <cstdint>
 #include <memory>
@@ -17,6 +17,7 @@ struct lua_State;
 namespace game::db {
 class DBProxy;
 struct DBResult;
+namespace generated { struct DUser; }
 }
 
 namespace game::script {
@@ -38,7 +39,7 @@ public:
 
     bool Init(const std::string& script_dir,
               const std::string& entry_file,
-              game::net::TcpServer* tcp_server,
+              game::net::WsServer* ws_server,
               game::core::TimerManager* timers,
               game::db::DBProxy* db = nullptr);
 
@@ -65,8 +66,9 @@ private:
     void RegisterCppModule();
     bool PushGlobalFunc(const char* name);
     bool ProtectedCall(int nargs, int nresults, const char* context);
-    void PushDateTimeTable(const game::core::DateTime& dt);
-    void ReleaseTimerRef(game::core::TimerId id);
+    // 协程与主线程共享 Registry，但各自使用独立的 Lua 栈。
+    static void PushDateTimeTable(lua_State* L, const game::core::DateTime& dt);
+    void ReleaseTimerRef(lua_State* L, game::core::TimerId id);
 
     // Lua -> C++ 导出函数
     static int L_LogDebug(lua_State* L);
@@ -74,10 +76,12 @@ private:
     static int L_LogWarn(lua_State* L);
     static int L_LogError(lua_State* L);
     static int L_LogAudit(lua_State* L);
-    static int L_Send(lua_State* L);
+    static int L_SendProto(lua_State* L);
+    static int L_MessageStats(lua_State* L);
     static int L_Close(lua_State* L);
     static int L_NowSec(lua_State* L);
     static int L_NowMs(lua_State* L);
+    static int L_SteadyMs(lua_State* L);
     static int L_GetDateTime(lua_State* L);
     static int L_GetDateInt(lua_State* L);
     static int L_IsSameDay(lua_State* L);
@@ -85,8 +89,6 @@ private:
     static int L_AddTimerOnce(lua_State* L);
     static int L_AddTimerRepeat(lua_State* L);
     static int L_CancelTimer(lua_State* L);
-    static int L_DbLoadUser(lua_State* L);
-    static int L_DbSaveUser(lua_State* L);
     static int L_DbInsertUser(lua_State* L);
     static int L_SnapshotTables(lua_State* L);
     static int L_DbLoadRecord(lua_State* L);
@@ -94,19 +96,26 @@ private:
     static int SubmitRecord(lua_State* L, bool save);
     static int L_NextId(lua_State* L);
     static int L_PrepareIds(lua_State* L);
-    static int SubmitUserRequest(lua_State* L, bool save);
+    struct Protocol;
+    bool InitProtocol();
+    void RegisterProtocol();
+    int DispatchMessage(game::net::ConnId conn_id, uint16_t msg_id, std::string_view payload);
+
     struct Database;
     void InitDatabase(game::db::DBProxy& proxy);
+    bool PreloadUsers();
+    bool PublishUserBase(const game::db::generated::DUser& user);
     void OnRecordResult(int ref, bool save, const game::db::DBResult& result,
-                        const game::db::SnapshotTable* table);
+                        const game::db::SnapshotTable& table);
 
     static int LuaLogImpl(lua_State* L, game::core::LogLevel level);
     static int TracebackHandler(lua_State* L);
     static LuaEngine* FromLua(lua_State* L);
 
     lua_State* L_ = nullptr;
-    game::net::TcpServer* tcp_server_ = nullptr;
+    game::net::WsServer* ws_server_ = nullptr;
     game::core::TimerManager* timers_ = nullptr;
+    std::shared_ptr<Protocol> protocol_;
     std::shared_ptr<Database> db_;
     std::unordered_map<std::string, game::db::SnapshotPlan> snapshot_tables_;
     std::unordered_map<game::core::TimerId, int> timer_refs_;

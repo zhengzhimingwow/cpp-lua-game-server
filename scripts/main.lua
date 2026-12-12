@@ -10,6 +10,30 @@ G.State = G.State or {
 G.State.players = G.State.players or {}  -- [user_id] 在线玩家和等待下线保存的快照
 G.State.loading = G.State.loading or {}  -- [user_id] 正在读库的会话
 
+-- 校验整个候选表后再替换旧逻辑，避免热更时静默丢失某条请求。
+local function valid_handlers(mod)
+    if type(mod) ~= "table" then return false end
+    for _, name in ipairs({"on_connect", "on_close", "on_minute", "on_shutdown"}) do
+        if type(rawget(mod, name)) ~= "function" then
+            cpp.log_error("[Protocol] Missing callback " .. name)
+            return false
+        end
+    end
+    for name in pairs(cpp.MessageId) do
+        if name:sub(1, 4) == "C2S_" and type(rawget(mod, name)) ~= "function" then
+            cpp.log_error("[Protocol] Missing handler " .. name)
+            return false
+        end
+    end
+    for name in next, mod do
+        if type(name) == "string" and name:sub(1, 4) == "C2S_" and not cpp.MessageId[name] then
+            cpp.log_error("[Protocol] Unknown handler " .. name)
+            return false
+        end
+    end
+    return true
+end
+
 -- 安全热更新模块（原地更新旧表字段，保证所有缓存的 require 引用即时生效；语法/运行错自动回滚）
 function G.reload(mod_name)
     local path, err = package.searchpath(mod_name, package.path)
@@ -30,6 +54,9 @@ function G.reload(mod_name)
         return false, "runtime_error"
     end
 
+    if mod_name == "gamesvr.handler" and not valid_handlers(new_mod) then
+        return false, "invalid_handlers"
+    end
     local old_mod = package.loaded[mod_name]
     if type(old_mod) == "table" and type(new_mod) == "table" then
         -- 1. 清理已被新代码删除的旧函数/字段
@@ -52,11 +79,16 @@ end
 
 -- 加载业务处理器（后续按模块拆分）
 local handler = require("gamesvr.handler")
+assert(valid_handlers(handler), "invalid gamesvr.handler")
 local autosave = require("common.autosave")
+local async = require("common.async")
 local player = require("gamesvr.player")
+local PlayerBase = require("gamesvr.player_base")
 
--- 旧入口也经过业务创角流程，热更后使用最新的初值规则。
-function cpp.db_create_user(...) return player.create(...) end
+-- 监听端口前按 UID 分页加载。新角色在两张表提交后走同一个入口。
+function OnUserBase(row)
+    PlayerBase.register(row)
+end
 
 -- 支持进程内多个区服。未配置时按首次用号请求异步申请。
 local server_ids = os.getenv("GAME_SERVER_IDS")
@@ -79,8 +111,20 @@ function OnConnect(conn_id, peer_addr)
     handler.on_connect(conn_id, peer_addr)
 end
 
-function OnMessage(conn_id, msg_id, payload)
-    handler.on_message(conn_id, msg_id, payload)
+-- C++ 已完成消息号、方向、结构校验。按当前模块表查找，热更新后不用重连。
+function OnClientMessage(conn_id, name, req)
+    local sess = G.State.sessions[conn_id]
+    if not sess then return cpp.ErrorCode.ERROR_INTERNAL end
+    sess.msg_count = sess.msg_count + 1
+    local reply, fields = handler[name](sess, req, conn_id)
+    -- 非零错误由 C++ 统一回包。显式返回 ERROR_OK 表示处理器已自行处理响应。
+    if type(reply) ~= "string" then return reply end
+    local ok, reason = cpp.send_proto(conn_id, reply, fields)
+    if not ok then
+        cpp.log_error(string.format("[Protocol] %s -> %s failed: %s", name, reply, reason))
+        return cpp.ErrorCode.ERROR_INTERNAL
+    end
+    return cpp.ErrorCode.ERROR_OK
 end
 
 function OnClose(conn_id, reason)
@@ -114,6 +158,7 @@ end
 
 function OnShutdown()
     autosave.begin_shutdown()
+    async.shutdown()
     handler.on_shutdown()
 end
 

@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+package game.test;
+
+message Sample {
+  enum State {
+    IDLE = 0;
+    RUNNING = 1;
+  }
+  int64 id = 1;
+  int32 value = 2;
+  uint32 code = 3;
+  uint64 sequence = 4;
+  string name = 5;
+  bytes data = 6;
+  bool active = 7;
+  State state = 8;
+  float ratio = 9;
+  double score = 10;
+  optional int32 level = 11;
+  oneof choice {
+    string label = 12;
+    int64 item_id = 13;
+  }
+  Sample next = 14;
+  repeated Sample children = 15;
+  repeated sint64 ids = 16;
+  repeated State states = 17;
+  repeated bytes chunks = 18;
+}
+
+message WithMap {
+  map<string, int32> counts = 1;
+}

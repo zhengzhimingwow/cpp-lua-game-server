@@ -1,0 +1,126 @@
+# 客户端消息开发指南
+
+客户端通过 WebSocket 发送 Protobuf 二进制消息。服务端与客户端共用 [messages.proto](../proto/client/messages.proto) 和 [errors.proto](../proto/client/errors.proto)，包名为 `game.client`。项目处于开发期，协议调整时同步更新客户端、服务端和测试，保持一套实现。
+
+## 1. 本机联调
+
+项目使用 C++20、内置 Lua 5.4、MySQL 客户端开发库、Boost.Beast 和 Protobuf。CMake 通过配置包查找 Boost 头文件、Protobuf C++ 库及配套的 `protoc`。本机使用 Boost 1.92 和 Protobuf 36.2。在已有项目依赖的 macOS 环境，可用 `brew install boost protobuf` 补齐网络与协议依赖。
+
+在项目根目录运行以下命令。未设置 `GAME_DB_PASSWORD` 时，可独立验证消息收发。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel 4
+ctest --test-dir build --output-on-failure
+GAME_LISTEN_HOST=127.0.0.1 ./build/game_server gamesvr 9001 scripts
+```
+
+连接地址为 `ws://127.0.0.1:9001/`。进程直接提供明文 WS，部署需要 WSS 时由入口代理处理 TLS 和 WebSocket 升级。默认监听 IPv4 地址 `0.0.0.0`。当前只验证会话和消息，账号鉴权及角色登录尚未接入。
+
+**客户端生成代码**　以 `proto/` 为导入根目录，只分发 `client/` 下的协议。客户端可按语言选择生成器，例如 C# 客户端在项目根目录执行以下命令。
+
+```sh
+mkdir -p build/client-csharp
+protoc -I proto --csharp_out=build/client-csharp proto/client/*.proto
+```
+
+服务端构建会生成 `build/generated/client_proto/client/*.pb.{h,cc}` 和 `build/generated/client_proto/client_proto.desc`。客户端协议的编译目标只允许从 `client/` 导入。[共享道具 gRPC 协议](../proto/internal/shared_item.proto)供 World 与 GameSvr 内部调用。
+
+## 2. 消息格式与错误处理
+
+每条 WebSocket **二进制消息**承载一个请求或响应。前两个字节为大端无符号消息号，后面紧跟对应消息的 Protobuf 序列化结果。消息总长为 2 到 1,048,576 字节。WebSocket 自身标识消息边界，业务层无需长度字段。客户端库负责握手、掩码和分帧。
+
+| 请求 | 正常响应 | 语义 |
+| --- | --- | --- |
+| `C2S_Echo`（1101） | `S2C_Echo`（1102） | `data` 支持任意二进制，长度为 1 到 1,048,544 字节。响应的 `count` 为该连接已进入 Lua 的请求数，含本次 |
+| `C2S_Ping`（1103） | `S2C_Pong`（1104） | 原样返回 `nonce` 和服务器 Unix 毫秒时间。WebSocket 控制帧 Ping/Pong 由网络层处理，不计入业务请求 |
+| 任意请求失败 | `S2C_Error`（1） | `request_id` 是触发错误的消息号，`code` 使用共享枚举。当前没有请求流水号，无法区分同号并发请求 |
+
+例如发送 `C2S_Ping { nonce: 7 }` 的完整二进制消息是 `04 4F 08 07`。下面的浏览器控制台示例可在允许明文 WS 的本地页面验证连接。正式客户端应通过生成的枚举和消息类进行编解码，64 位整数需使用能保留完整精度的类型。
+
+```js
+const socket = new WebSocket("ws://127.0.0.1:9001/")
+socket.binaryType = "arraybuffer"
+socket.onopen = () => socket.send(Uint8Array.of(0x04, 0x4f, 0x08, 0x07))
+socket.onmessage = ({ data }) => {
+  const id = new DataView(data).getUint16(0, false)
+  console.log(id, new Uint8Array(data, 2)) // 1104 和 S2C_Pong 的序列化内容
+  socket.close()
+}
+```
+
+**错误分层**
+
+- 文本消息、缺少消息号、超出长度上限或违反 WebSocket 帧格式时关闭连接。握手失败不会创建 Lua 会话。
+- 未注册消息号回 `ERROR_UNKNOWN_MESSAGE`，客户端发送下行消息回 `ERROR_WRONG_DIRECTION`。Protobuf 解析或入站字段转换失败回 `ERROR_INVALID_PAYLOAD`。
+- Lua 处理业务约束。例如空回显可以解码，随后由处理器返回 `ERROR_INVALID_ARGUMENT`。
+- 处理器异常、返回未定义的错误码、响应字段不合法等情况统一回 `ERROR_INTERNAL`。Lua 堆栈只写服务端日志。连接已关闭或发送队列溢出时，客户端可能收不到回包。
+
+## 3. 新增消息与错误码
+
+1. 在 [messages.proto](../proto/client/messages.proto) 中定义顶层请求和响应。使用 `C2S_`、`S2C_` 前缀，结构体名用大驼峰。例如 `C2S_HeroLevelUp` 对应 `MessageId` 的 `MSG_C2S_HERO_LEVEL_UP`。选择 1 到 65535 范围内未用的编号，0 留作未指定。普通嵌套数据结构无需注册。拆到同目录的独立文件时，在入口文件中用 `import public "client/hero.proto";` 引入，并保持包名一致。
+2. 需增加业务错误时，直接在 [errors.proto](../proto/client/errors.proto) 的 `ErrorCode` 中新增枚举项。0 表示成功，错误使用唯一正整数。C++、Lua 和客户端共用该定义，无需手写第二份数字映射。
+3. 在 [handler.lua](../scripts/gamesvr/handler.lua) 中实现与请求同名的函数。参数依次为会话、请求字段表和连接 ID。返回响应名与字段表，或返回一个共享错误码。以下代码展示回显的处理方式。
+
+```lua
+function M.C2S_Echo(sess, req)
+    if #req.data == 0 or #req.data > 1024 * 1024 - 32 then
+        return cpp.ErrorCode.ERROR_INVALID_ARGUMENT
+    end
+    return "S2C_Echo", { data = req.data, count = sess.msg_count }
+end
+```
+
+4. 更新测试并重新编译。重复编号由 `protoc` 检查。[C++ 注册逻辑](../src/script/lua_protocol.cpp)在启动时校验编号范围和消息对应关系，[Lua 入口](../scripts/main.lua)检查处理器是否齐全、名称是否正确。修改协议要重新生成客户端代码，配套部署服务端程序和脚本。
+
+主动推送可调用 `local ok, reason = cpp.send_proto(conn_id, "S2C_...", fields)`。只允许发送已注册的下行消息。成功表示已进入本机发送队列。若处理器已经自行回复，应显式返回 `cpp.ErrorCode.ERROR_OK`，框架不会再次回复。用 `cpp.MessageId.C2S_Echo` 等名字可在 Lua 中取得消息号。
+
+### 需要异步等待的处理器
+
+普通请求直接执行。确实要等待 DB 或计时器时，可在处理器中显式启动[连接协程](../scripts/common/async.lua)。下面是端到端测试中延迟回显的示意，正式回显仍然立即返回。
+
+```lua
+local async = require("common.async")
+function M.C2S_Echo(sess, req, conn_id)
+    if #req.data == 0 or #req.data > 1024 * 1024 - 32 then
+        return cpp.ErrorCode.ERROR_INVALID_ARGUMENT
+    end
+    local started = async.run(conn_id, function()
+        local count = sess.msg_count
+        if not async.sleep(50) then
+            cpp.send_proto(conn_id, "S2C_Error", {
+                request_id = cpp.MessageId.C2S_Echo, code = cpp.ErrorCode.ERROR_INTERNAL
+            })
+            return
+        end
+        local sent, why = cpp.send_proto(conn_id, "S2C_Echo", {data = req.data, count = count})
+        if not sent then cpp.log_warn(why) end
+    end)
+    return started and cpp.ErrorCode.ERROR_OK or cpp.ErrorCode.ERROR_INTERNAL
+end
+```
+
+处理器返回 `ERROR_OK` 后，协程负责后续业务回包。等待期间同一连接的其他请求仍可先返回。连接关闭时等待任务会被取消，重连后也不会恢复旧任务。挂起后的未捕获异常记录在服务端日志，业务应显式处理等待失败和超时。消息耗时统计仅覆盖本次同步派发，异步等待和恢复后的工作不计入其中。
+
+### 字段转换规则
+
+[Lua 与 Protobuf 转换](../src/script/lua_protobuf.cpp)按 proto 原字段名读取。入站未识别的线格式字段会被忽略。出站字段拼错、类型不符或数值越界时拒绝发送。
+
+| proto 类型 | Lua 表达 |
+| --- | --- |
+| 整数 | Lua 整数。无符号值必须非负，`uint64` 上限为 `2^63 - 1` |
+| `float`、`double`、`bool`、枚举 | 有限数值、布尔值、枚举中已声明的整数值 |
+| `string`、`bytes` | UTF-8 字符串、任意二进制 Lua 字符串 |
+| 子消息、`optional`、`oneof` | 子表或对应的标量。未设置的显式可选字段为 `nil`。同一 `oneof` 只能设置一项 |
+| `repeated` | 从 1 开始的连续数组，空列表为空表。当前转换层不支持 `map` |
+
+普通 proto3 标量使用默认值。一次转换最多 32 层，字段与数组元素总预算为 65,536 项，字符串和二进制数据合计最多 1 MiB。
+
+## 4. 热更新和排查
+
+仅修改处理器逻辑时，向目标服务进程发送 `kill -HUP <PID>`。主线程重载 `gamesvr.handler`，日志中 `[HotReload] SIGHUP gamesvr.handler ok=1` 表示成功。若语法、加载或处理器校验失败，`ok=0`，继续使用原处理器。会话保存在 `G.State` 中。模块顶层应避免直接修改业务状态。
+
+- `cpp.message_stats()[cpp.MessageId.C2S_Echo]` 返回已完成请求的快照，含 `count`、`errors`、`total_us`、`max_us`。尚无请求的项为 `nil`。所有未知消息号归入索引 0。
+- 计时覆盖解码、同步 Lua 逻辑和响应入队，不含异步网络传输。单次达到 50 毫秒会记录 `[Protocol] Slow message`。
+- [WsServer](../src/net/ws_server.cpp)在主线程驱动异步读写。握手和关闭超时为 10 秒，空闲超时为 90 秒，启用 WebSocket 保活。每条连接待发送的业务数据上限为 4 MiB 或 4096 条，超限断开。停服给所有连接合计 100 毫秒完成关闭，再处理剩余存盘。
+- [转换单测](../tests/test_lua_protobuf.cpp)覆盖类型、范围和 Lua 栈恢复。[协程测试](../tests/test_async.lua)覆盖超时、取消和迟到回调。[端到端测试](../tests/test_client_protocol.py)在临时目录、随机回环端口运行，覆盖 WebSocket 握手、控制帧、分片、协议错误、热更新、统计和挂起回显时的心跳。三项都可直接通过 CTest 运行。

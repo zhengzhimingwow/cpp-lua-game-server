@@ -132,6 +132,9 @@ def generate(text, registry):
                 f'    static constexpr SqlTemplate kSelect = "SELECT {cols} FROM `{table}` WHERE {where}";',
                 f'    static constexpr SqlTemplate kInsert = "INSERT INTO `{table}` ({cols}) VALUES ({placeholders})";'
             ]
+            if len(keys) == 1:
+                lines.append(f'    static constexpr SqlTemplate kSelectPage = "SELECT {cols} FROM `{table}` '
+                             f'WHERE `{shard}` > ? ORDER BY `{shard}` LIMIT ?";')
             snapshots.append(row)
         lines += ["};", ""]
     require(names, "没有找到动态表")

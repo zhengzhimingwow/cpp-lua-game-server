@@ -135,7 +135,9 @@ void CheckCallbacks(DBProxy& db) {
 
 void CheckUserAndShutdown(DBProxy& db, MysqlConn& control) {
     using generated::DUser;
+    using generated::DUserWallet;
     UserStore users(db);
+    WalletStore wallets(db);
     // 仅测试实例的这个分片使用手动提交，连接关闭自动回滚，不清理其他玩家的记录。
     auto success = [](DBResult r) { CHECK(r.ok); };
     CHECK(db.AsyncExecute(kUid, "SET autocommit = 0", {}, success) == kAccepted);
@@ -143,6 +145,8 @@ void CheckUserAndShutdown(DBProxy& db, MysqlConn& control) {
     CHECK(users.Create(player, [](DBResult r) { CHECK(r.ok && r.affected_rows == 1); }) == kAccepted);
     Drain(db);
 
+    DUserWallet wallet{.user_id = kUid};
+    CHECK(wallets.Create(wallet, success) == kAccepted);
     // 应用层可取到原始 MySQL 错误码，当前任务失败不影响后续任务。
     CHECK(db.AsyncExecute(kUid,
         "INSERT INTO d_user (server_id, user_id, account, name) VALUES (?, ?, ?, ?)",
@@ -150,20 +154,25 @@ void CheckUserAndShutdown(DBProxy& db, MysqlConn& control) {
             CHECK(!r.ok && r.error_code == 1062 && r.affected_rows == -1);
         }) == kAccepted);
     Drain(db);
-    CHECK(users.Save({}, {&DUser::gold}, success) == SubmitStatus::kInvalidArgument);
+    CHECK(wallets.Save({}, {&DUserWallet::gold}, success) == SubmitStatus::kInvalidArgument);
     CHECK(users.Save(player, {}, success) == SubmitStatus::kInvalidArgument);
     CHECK(users.Save(player, {&DUser::user_id}, success) == SubmitStatus::kInvalidArgument);
     CHECK(users.Save(player, {&DUser::exp, &DUser::exp}, success) == SubmitStatus::kInvalidArgument);
     CHECK(users.Save(player, {&DUser::account}, success) == SubmitStatus::kInvalidArgument);
     CHECK(users.Load({.user_id = -1}, success) == SubmitStatus::kInvalidArgument);
     CHECK(db.Pending() == 0);
-    player.gold = 9007199254740993LL;
+    wallet.gold = 9007199254740993LL;
     player.level = 999;
-    CHECK(users.Save(player, {&DUser::gold}, success) == kAccepted);
+    CHECK(wallets.Save(wallet, {&DUserWallet::gold}, success) == kAccepted);
+    CHECK(wallets.Load({.user_id = kUid}, [](DBResult r) {
+        auto row = WalletStore::Decode(r.data);
+        CHECK(r.ok && row && row->gold == 9007199254740993LL);
+    }) == kAccepted);
+    Drain(db);
     CHECK(users.Load({.user_id = kUid}, [](DBResult r) {
         auto row = UserStore::Decode(r.data);
         CHECK(r.ok && row && row->user_id == kUid && row->name == "跨服?'玩家");
-        CHECK(row->level == 0 && row->gold == 9007199254740993LL && row->create_time == 0);
+        CHECK(row->level == 0 && row->create_time == 0);
     }) == kAccepted);
     Drain(db);
 
@@ -171,14 +180,20 @@ void CheckUserAndShutdown(DBProxy& db, MysqlConn& control) {
     for (int i = 1; i <= 10; ++i) {
         player.level = i;
         player.exp = i * 5;
-        player.gold = i * 10;
-        CHECK(users.Save(player, {&DUser::gold, &DUser::level, &DUser::exp}, [](DBResult r) {
+        wallet.gold = i * 10;
+        CHECK(wallets.Save(wallet, {&DUserWallet::gold}, success) == kAccepted);
+        CHECK(wallets.Load({.user_id = kUid}, [i](DBResult r) {
+            const auto row = WalletStore::Decode(r.data);
+            CHECK(r.ok && row && row->gold == i * 10);
+        }) == kAccepted);
+        Drain(db);
+        CHECK(users.Save(player, {&DUser::level, &DUser::exp}, [](DBResult r) {
             CHECK(r.ok && r.affected_rows == 1);
         }) == kAccepted);
         CHECK(users.Load({.user_id = kUid}, [i](DBResult r) {
             const auto row = UserStore::Decode(r.data);
             CHECK(r.ok && row && row->server_id == kServer);
-            CHECK(row->level == i && row->exp == i * 5 && row->gold == i * 10);
+            CHECK(row->level == i && row->exp == i * 5);
         }) == kAccepted);
         Drain(db);
     }
@@ -198,6 +213,8 @@ void CheckUserAndShutdown(DBProxy& db, MysqlConn& control) {
     QueryResult res;
     CHECK(control.Query("SELECT user_id FROM d_user WHERE user_id = ?", {kUid}, res));
     CHECK(res.rows.empty());
+    CHECK(control.Query("SELECT user_id FROM d_user_wallet WHERE user_id = ?", {kUid}, res));
+    CHECK(res.rows.empty());
 }
 }  // namespace
 
@@ -205,7 +222,7 @@ int main() {
     CHECK(game::core::Logger::Instance().Init("logs", "test_db_proxy"));
     DBProxyConfig cfg;
     cfg.mysql.database = "game_svr_db";
-    cfg.mysql.password = "CHANGE_ME_LOCAL_TEST_ONLY";
+    cfg.mysql.password = "game_svr_dev_pwd";
     cfg.worker_count = 2;
     cfg.queue_capacity = 2;
     const char* socket = std::getenv("MYSQL_UNIX_PORT");

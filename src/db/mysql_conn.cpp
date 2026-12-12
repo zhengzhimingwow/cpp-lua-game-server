@@ -290,6 +290,47 @@ int64_t MysqlConn::Execute(const SqlTemplate& sql, const SqlParams& params) {
     return RunQuoted(sql, params, nullptr);
 }
 
+int64_t MysqlConn::InsertRows(const std::vector<SqlStatement>& inserts) {
+    if (inserts.empty()) {
+        RecordBindError("", "empty insert batch");
+        return -1;
+    }
+    for (const auto& [sql, params] : inserts) {
+        auto text = sql.Text();
+        const char* error = TemplateError(text, params.size(), false);
+        if (error || !text.starts_with("INSERT INTO ")) {
+            RecordBindError(text, error ? error : "expected INSERT INTO");
+            return -1;
+        }
+    }
+    if (!mysql_ && !Connect()) return -1;
+    // 常规 Execute 可能自动重连。事务内只能在原连接上执行，失败时关闭连接回滚。
+    try {
+        if (RunOnce("START TRANSACTION", {}, nullptr) < 0) {
+            Close();
+            return -1;
+        }
+        for (const auto& [sql, params] : inserts) {
+            const auto rows = RunOnce(sql.Text(), params, nullptr);
+            if (rows != 1) {
+                if (rows >= 0) RecordBindError(sql.Text(), "expected one inserted row");
+                if (mysql_rollback(mysql_)) Close();
+                return -1;
+            }
+        }
+        if (RunOnce("COMMIT", {}, nullptr) < 0) {
+            Close();
+            return -1;
+        }
+    } catch (...) {
+        Close();
+        throw;
+    }
+    last_errno_ = 0;
+    last_error_.clear();
+    return static_cast<int64_t>(inserts.size());
+}
+
 bool MysqlConn::Query(const SqlTemplate& sql, const SqlParams& params, QueryResult& out) {
     return RunQuoted(sql, params, &out) >= 0;
 }

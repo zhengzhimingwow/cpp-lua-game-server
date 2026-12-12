@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package game.client;
+
+import "client/errors.proto";
+
+// WebSocket 二进制消息起始的 16 位大端消息号。MSG_C2S_HERO_LEVEL_UP 对应 C2S_HeroLevelUp。
+enum MessageId {
+  MSG_UNSPECIFIED = 0;
+
+  MSG_S2C_ERROR = 1;
+  MSG_C2S_ECHO = 1101;
+  MSG_S2C_ECHO = 1102;
+  MSG_C2S_PING = 1103;
+  MSG_S2C_PONG = 1104;
+}
+
+// request_id 是触发错误的原始消息号，不是流水号。
+message S2C_Error {
+  uint32 request_id = 1;
+  ErrorCode code = 2;
+}
+
+message C2S_Echo {
+  bytes data = 1;  // 长度 1 到 1048544 字节，保留回包计数和编码开销。
+}
+
+message S2C_Echo {
+  bytes data = 1;
+  int64 count = 2;  // 当前连接已进入 Lua 的请求数，含本次请求。
+}
+
+message C2S_Ping {
+  int64 nonce = 1;
+}
+
+message S2C_Pong {
+  int64 nonce = 1;
+  int64 server_time_ms = 2;  // Unix 毫秒时间戳。
+}

@@ -13,8 +13,6 @@ namespace game::db {
 struct DBProxy::Worker {
     struct Request {
         Operation op;
-        SqlTemplate sql;
-        SqlParams params;
         DBCallback callback;
     };
 
@@ -77,16 +75,21 @@ bool DBProxy::Start(const DBProxyConfig& config) {
 
 SubmitStatus DBProxy::AsyncExecute(int64_t shard_key, SqlTemplate sql, SqlParams params,
                                    DBCallback callback) {
-    return Submit(shard_key, Operation::kExecute, std::move(sql), std::move(params), std::move(callback));
+    return Submit(shard_key, Execute{{std::move(sql), std::move(params)}}, std::move(callback));
 }
 
 SubmitStatus DBProxy::AsyncQuery(int64_t shard_key, SqlTemplate sql, SqlParams params,
                                  DBCallback callback) {
-    return Submit(shard_key, Operation::kQuery, std::move(sql), std::move(params), std::move(callback));
+    return Submit(shard_key, Query{{std::move(sql), std::move(params)}}, std::move(callback));
 }
 
-SubmitStatus DBProxy::Submit(int64_t shard_key, Operation op, SqlTemplate sql, SqlParams params,
-                             DBCallback callback) {
+SubmitStatus DBProxy::AsyncInsertRows(int64_t shard_key, std::vector<SqlStatement> inserts,
+                                     DBCallback callback) {
+    if (inserts.empty()) return SubmitStatus::kInvalidArgument;
+    return Submit(shard_key, std::move(inserts), std::move(callback));
+}
+
+SubmitStatus DBProxy::Submit(int64_t shard_key, Operation op, DBCallback callback) {
     if (std::this_thread::get_id() != owner_) return SubmitStatus::kWrongThread;
     if (state_ != State::kRunning) return SubmitStatus::kNotRunning;
     if (shard_key < 0 || !callback) return SubmitStatus::kInvalidArgument;
@@ -109,7 +112,7 @@ SubmitStatus DBProxy::Submit(int64_t shard_key, Operation op, SqlTemplate sql, S
 
     {
         std::lock_guard lock(worker.mutex);
-        worker.requests.push_back({op, std::move(sql), std::move(params), std::move(callback)});
+        worker.requests.push_back({std::move(op), std::move(callback)});
     }
     ++worker.pending;
     ++pending_;
@@ -150,10 +153,12 @@ void DBProxy::WorkerLoop(Worker& worker, MysqlConfig config, uint32_t keepalive_
 
         DBResult result;
         try {
-            if (request.op == Operation::kQuery) {
-                result.ok = conn.Query(request.sql, request.params, result.data);
+            if (auto* query = std::get_if<Query>(&request.op)) {
+                result.ok = conn.Query(query->sql, query->params, result.data);
             } else {
-                result.affected_rows = conn.Execute(request.sql, request.params);
+                auto* write = std::get_if<Execute>(&request.op);
+                result.affected_rows = write ? conn.Execute(write->sql, write->params)
+                    : conn.InsertRows(std::get<std::vector<SqlStatement>>(request.op));
                 result.ok = result.affected_rows >= 0;
             }
             if (!result.ok) {

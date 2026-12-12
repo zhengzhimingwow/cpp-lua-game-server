@@ -54,7 +54,9 @@ void TestSnapshotPlan() {
     auto user = SnapshotPlan::Compile(UserStore::Snapshot());
     CHECK(user && user->Load().Text().ends_with("FROM `d_user` WHERE `user_id` = ?"));
     auto exp = user->FieldIndex("exp");
-    CHECK(exp);
+    auto wallet = SnapshotPlan::Compile(WalletStore::Snapshot());
+    CHECK(exp && !user->FieldIndex("gold"));
+    CHECK(wallet && wallet->FieldIndex("gold") && !wallet->FieldIndex("exp"));
     const size_t exp_only[] = {*exp};
     auto sql = user->Update(exp_only);
     CHECK(sql && sql->Text() ==
@@ -152,6 +154,23 @@ void TestRanges(DBProxy& db, const DBProxyConfig& config, MysqlConn& control) {
     }
 }
 
+void TestCreateRollback(DBProxy& db, MysqlConn& control) {
+    // 第二条 INSERT 失败，第一条必须回滚。已有余额不能覆盖。
+    constexpr auto uid = kBase + 7;
+    CHECK(control.Execute("INSERT INTO d_user_wallet (user_id, gold) VALUES (?, ?)", {uid, 77}) == 1);
+    generated::DUser base{.user_id = uid, .server_id = kSid, .account = "rollback", .name = "test"};
+    generated::DUserWallet wallet{.user_id = uid};
+    bool failed = false;
+    CHECK(CreatePlayer(db, base, wallet, [&](DBResult r) {
+        failed = !r.ok && r.error_code == 1062;
+    }) == SubmitStatus::kAccepted);
+    Drain(db);
+    QueryResult result;
+    CHECK(failed && control.Query("SELECT user_id FROM d_user WHERE user_id = ?", {uid}, result));
+    CHECK(result.rows.empty());
+    CHECK(control.Execute("DELETE FROM d_user_wallet WHERE user_id = ? AND gold = ?", {uid, 77}) == 1);
+}
+
 void TestPlayers(DBProxy& db, MysqlConn& control) {
     game::core::TimerManager timers;
     game::script::LuaEngine engine;
@@ -163,21 +182,40 @@ void TestPlayers(DBProxy& db, MysqlConn& control) {
     Drain(db);
     Run(L, "create_user()");
     Drain(db);
-    engine.OnConnect(1, "test");
-    Run(L, "load_user(1)");
+    Run(L, "assert(original_base and not G.State.players[uid]); check_offline()");
+    engine.OnConnect(99, "disconnect_during_login");
+    Run(L, "assert(async.run(99, function() player.load(uid); resumed_after_close = true end)); "
+           "assert(G.State.loading[uid] and async.pending() == 1)");
+    engine.OnClose(99, "test");
+    Run(L, "assert(not G.State.loading[uid] and async.pending() == 0)");
     Drain(db);
-    Run(L, "change_progress()");
+    Run(L, "assert(not resumed_after_close and not G.State.players[uid] and not G.State.loading[uid])");
+    engine.OnConnect(1, "test");
+    // DB 回调留在完成队列，先触发协程超时。容量为 1 的分片仍占用，立即重试应返回拒绝。
+    Run(L, "assert(async.run(1, function() local ok, why = player.load(uid, 10); "
+           "assert(not ok and why == 'timeout'); local accepted, reason = player.load(uid); "
+           "assert(not accepted and reason == 'queue_full'); timeout_checked = true end))");
+    CHECK(timers.Tick(game::core::TimeUtil::SteadyMs() + 1000) == 1);
+    Run(L, "assert(timeout_checked and not G.State.loading[uid] and not G.State.sessions[1].loading)");
+    Drain(db);
+    Run(L, "assert(not G.State.players[uid] and async.pending() == 0)");
+    Run(L, "load_user(1)");
+    CHECK(engine.ReloadModule("common.async"));
+    Drain(db);
+    Run(L, "assert(loaded_conn == 1 and async.pending() == 0); change_progress()");
     CHECK(timers.NextExpireInMs(game::core::TimeUtil::SteadyMs(), 300000) > 179000);
     CHECK(timers.Tick(game::core::TimeUtil::SteadyMs() + 240001) == 1);
     CHECK(db.Pending() == 1);
     CHECK(engine.ReloadModule("gamesvr.player"));
+    CHECK(engine.ReloadModule("gamesvr.player_base"));
+    CHECK(engine.ReloadModule("gamesvr.player_wallet"));
     CHECK(engine.ReloadModule("common.autosave"));
     Run(L, "change_during_save()");
     Drain(db);
     const SqlParams key{kBase + 1};
     auto read_gold = [&]() {
         QueryResult result;
-        CHECK(control.Query("SELECT gold FROM d_user WHERE user_id = ?", key, result));
+        CHECK(control.Query("SELECT gold FROM d_user_wallet WHERE user_id = ?", key, result));
         return result.rows.at(0).at(0);
     };
     CHECK(read_gold() == "11");
@@ -192,19 +230,20 @@ void TestPlayers(DBProxy& db, MysqlConn& control) {
     // 在数据库中变更区服，在线对象仍保留旧区服。存盘、回包丢失核对及重登只依赖 UID。
     CHECK(control.Execute("UPDATE d_user SET server_id = ? WHERE user_id = ?",
                           {kSid + 1, kBase + 1}) == 1);
-    Run(L, "assert(G.State.players[uid].server_id == sid)");
+    Run(L, "assert(PlayerBase.get(uid,'server_id') == sid)");
     Run(L, "lose_save_response()");
     Drain(db);
-    Run(L, "local p = G.State.players[uid].progress; assert(not p.dirty and not p.saving and not p.verify)");
+    Run(L, "local w = G.State.players[uid].wallet_record; assert(not w.dirty and not w.saving and not w.verify)");
     CHECK(read_gold() == "25");
     // 模拟另一写入方变更未提交的列，实际读库确认部分 UPDATE 不会覆盖它们。
     auto check_progress = [&](std::string_view level, std::string_view exp, std::string_view gold) {
         QueryResult result;
-        CHECK(control.Query("SELECT level, exp, gold FROM d_user WHERE user_id = ?", key, result));
+        CHECK(control.Query("SELECT level, exp, gold FROM d_user JOIN d_user_wallet USING(user_id) "
+                            "WHERE user_id = ?", key, result));
         const auto& row = result.rows.at(0);
         CHECK(row[0] == level && row[1] == exp && row[2] == gold);
     };
-    CHECK(control.Execute("UPDATE d_user SET gold = 900 WHERE user_id = ?", key) == 1);
+    CHECK(control.Execute("UPDATE d_user_wallet SET gold = 900 WHERE user_id = ?", key) == 1);
     Run(L, "save_exp_only()");
     Drain(db);
     check_progress("1", "250", "900");
@@ -216,29 +255,51 @@ void TestPlayers(DBProxy& db, MysqlConn& control) {
     Run(L, "save_remaining_fields()");
     CHECK(db.Pending() == 1);
     Drain(db);
+    CHECK(timers.Tick(game::core::TimeUtil::SteadyMs() + 31000) == 1);
+    Drain(db);
     check_progress("6", "250", "27");
     Run(L, "check_uid_snapshot()");
     Drain(db);
     Run(L, "assert(uid_snapshot_checked)");
-    Run(L, "assert(cpp.db_save_user(uid, {level=7}, function(ok, n) partial_ok=ok and n==1 end))");
+    Run(L, "assert(cpp.db_save_record('d_user', {user_id=uid}, {level=7}, function(ok, n) partial_ok=ok and n==1 end))");
     Drain(db);
     Run(L, "assert(partial_ok)");
     check_progress("7", "250", "27");
     Run(L, "change_before_logout()");
     engine.OnClose(1, "test");
+    Run(L, "check_offline()");
     engine.OnConnect(2, "test");
-    Run(L, "assert(not player.load(2, uid, function() end))");
+    Run(L, "assert(async.run(2, function() local ok, why = player.load(uid); "
+           "assert(not ok and why == 'player_busy') end))");
     Drain(db);
     CHECK(read_gold() == "44");
-    Run(L, "assert(not G.State.players[uid]); load_user(2)");
+    Run(L, "assert(not G.State.players[uid]); check_offline(); load_user(2)");
     Drain(db);
-    Run(L, "assert(G.State.players[uid].server_id == sid + 1)");
-    Run(L, "assert(G.State.players[uid].gold == 44); assert(player.update(uid, {gold=55}))");
+    // 重登保留常驻行，不能让外部写入的区服或等级覆盖内存。钱包重新读库。
+    Run(L, "assert(PlayerBase.get(uid,'server_id') == sid and original_base.level == 2)");
+    Run(L, "assert(PlayerWallet.get(uid,'gold') == 44); assert(PlayerWallet.update(uid, {gold=55}))");
     CHECK(engine.OnShutdown());
     engine.OnClose(2, "shutdown");
     CHECK(engine.FlushRecords() == 1);
     Drain(db);
     CHECK(engine.FlushRecords() == 0 && read_gold() == "55");
+    engine.Shutdown();
+
+    // 重启后以数据库为准，未上线前即可查询基础信息，钱包尚未加载。
+    CHECK(engine.Init(SCRIPT_DIR, "main.lua", nullptr, &timers, &db));
+    L = engine.State();
+    lua_pushinteger(L, kBase + 1);
+    lua_setglobal(L, "uid");
+    Run(L, "player=require('gamesvr.player'); local base=require('gamesvr.player_base'); "
+           "assert(base.get(uid,'level')==7 and base.get(uid,'exp')==250 and not G.State.players[uid])");
+    CHECK(control.Execute("DELETE FROM d_user_wallet WHERE user_id = ?", key) == 1);
+    engine.OnConnect(3, "missing_wallet");
+    Run(L, "assert(require('common.async').run(3, function() local ok, why = player.load(uid); "
+           "missing=not ok and why=='wallet_missing' end))");
+    Drain(db);
+    Run(L, "assert(missing and not G.State.players[uid] and not G.State.loading[uid]); "
+           "assert(not next(G.State.autosave.records) and not next(G.State.autosave.groups))");
+    engine.OnClose(3, "test");
     engine.Shutdown();
 
     CHECK(control.Execute("DELETE FROM d_id_alloc WHERE server_id = ? AND biz_type = ?",
@@ -260,6 +321,7 @@ void TestDynamicTables(DBProxy& db, MysqlConn& control) {
     CHECK(result.rows.empty());
     CHECK(control.Execute("INSERT INTO d_user (server_id, user_id, account, name) VALUES (?, ?, ?, ?)",
                           {kSid, uid, "test_multiple_tables", "multi"}) == 1);
+    CHECK(control.Execute("INSERT INTO d_user_wallet (user_id) VALUES (?)", {uid}) == 1);
     using generated::DTestState;
     TableStore<DTestState> states(db);
     auto changed = [](DBResult r) { CHECK(r.ok && r.affected_rows == 1); };
@@ -305,7 +367,8 @@ void TestDynamicTables(DBProxy& db, MysqlConn& control) {
     lua_pushinteger(L, uid);
     lua_setglobal(L, "uid");
     engine.OnConnect(1, "test");
-    Run(L, "player = require('gamesvr.player'); assert(player.load(1, uid, assert))");
+    Run(L, "player = require('gamesvr.player'); PlayerWallet = require('gamesvr.player_wallet'); "
+           "async = require('common.async'); assert(async.run(1, function() assert(player.load(uid)) end))");
     Drain(db);
     Run(L, "dofile('" TEST_SCRIPT_DIR "/test_autosave.lua')");
     for (auto code : {"attach_test(sid, 'a', 'a')", "attach_test(sid, 'b', 'b')",
@@ -326,19 +389,20 @@ void TestDynamicTables(DBProxy& db, MysqlConn& control) {
     Run(L, "assert(player.flush(uid))");
     Drain(db);
     check_scores("8", "2", "3");
-    Run(L, "assert(player.update(uid, {gold=50})); assert(player.flush(uid)); change_before_release()");
+    Run(L, "assert(PlayerWallet.update(uid, {gold=50})); assert(player.flush(uid)); change_before_release()");
     engine.OnClose(1, "test");
     Drain(db);
     engine.OnConnect(2, "test");
-    Run(L, "assert(not player.load(2, uid, assert)); check_release('a')");
+    Run(L, "assert(async.run(2, function() local ok, why = player.load(uid); "
+           "assert(not ok and why == 'player_busy') end)); check_release('a')");
     Drain(db);
     check_scores("11", "2", "3");
     Run(L, "check_release('b')");
     Drain(db);
     check_scores("11", "22", "3");
-    Run(L, "assert(not G.State.players[uid]); assert(player.load(2, uid, assert))");
+    Run(L, "assert(not G.State.players[uid]); assert(async.run(2, function() assert(player.load(uid)) end))");
     Drain(db);
-    Run(L, "assert(G.State.players[uid].gold == 50); assert(player.update(uid, {gold=60}))");
+    Run(L, "assert(PlayerWallet.get(uid,'gold') == 50); assert(PlayerWallet.update(uid, {gold=60}))");
     CHECK(engine.OnShutdown());
     engine.OnClose(2, "shutdown");
     CHECK(engine.FlushRecords() == 2 && db.Pending() == 1);
@@ -348,11 +412,12 @@ void TestDynamicTables(DBProxy& db, MysqlConn& control) {
     CHECK(engine.FlushRecords() == 0);
     Run(L, "check_shutdown()");
     check_scores("11", "22", "33");
-    CHECK(control.Query("SELECT gold FROM d_user WHERE user_id = ?", {uid}, result));
+    CHECK(control.Query("SELECT gold FROM d_user_wallet WHERE user_id = ?", {uid}, result));
     CHECK(result.rows.at(0).at(0) == "60");
     engine.Shutdown();
     CHECK(control.Execute("DELETE FROM d_test_state WHERE entity_id = ? AND server_id IN (?, ?)",
                           {uid, kSid, kSid + 1}) == 3);
+    CHECK(control.Execute("DELETE FROM d_user_wallet WHERE user_id = ?", {uid}) == 1);
     CHECK(control.Execute("DELETE FROM d_user WHERE user_id = ? AND account = ?",
                           {uid, "test_multiple_tables"}) == 1);
     std::puts("=== MULTI-TABLE AUTOSAVE TESTS PASSED ===");
@@ -367,7 +432,7 @@ int main(int argc, char** argv) {
     CHECK(game::core::Logger::Instance().Init("logs", "test_persistence", game::core::LogLevel::kInfo));
     DBProxyConfig cfg;
     cfg.mysql.database = "game_svr_db";
-    cfg.mysql.password = "CHANGE_ME_LOCAL_TEST_ONLY";
+    cfg.mysql.password = "game_svr_dev_pwd";
     cfg.worker_count = 1;
     cfg.queue_capacity = 1;
     const char* socket = std::getenv("MYSQL_UNIX_PORT");
@@ -385,6 +450,7 @@ int main(int argc, char** argv) {
     DBProxy db;
     CHECK(db.Start(cfg));
     TestRanges(db, cfg, control);
+    TestCreateRollback(db, control);
     TestPlayers(db, control);
     if (argc == 2) TestDynamicTables(db, control);
     db.Stop();

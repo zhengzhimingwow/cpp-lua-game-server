@@ -73,6 +73,11 @@ private:
 
 using SqlParams = std::vector<SqlParam>;
 
+struct SqlStatement {
+    SqlTemplate sql;
+    SqlParams params;
+};
+
 // 查询结果（统一以字符串返回，NULL 返回空串）
 struct QueryResult {
     std::vector<std::string> columns;
@@ -86,7 +91,7 @@ struct QueryResult {
 //
 // 防注入规则：
 // 1. GameSvr 和 World 共用 Execute / Query，所有动态值一律用 ? 占位：
-//      conn.Execute("UPDATE d_user SET gold = gold + ? WHERE user_id = ?", {delta, uid});
+//      conn.Execute("UPDATE d_user_wallet SET gold = gold + ? WHERE user_id = ?", {delta, uid});
 // 2. 仅使用代码预定义的模板或 SnapshotPlan 根据已登记表和列生成的模板。连接不开启多语句模式。
 // 3. 模板禁止字符串字面量、反斜杠、注释和分号。发送前检查操作类型与占位符数量。
 class MysqlConn {
@@ -110,6 +115,8 @@ public:
     // 参数化写操作（INSERT / UPDATE / DELETE），返回影响行数；失败返回 -1
     // 断线策略：2006(未发出) 自动重连并重试一次；2013(执行中断线) 只重连不重试，防止重复写入
     int64_t Execute(const SqlTemplate& sql, const SqlParams& params = {});
+    // 一组单行 INSERT 共用一个事务。中途断线不重连续写，提交结果未知时不重放。
+    int64_t InsertRows(const std::vector<SqlStatement>& inserts);
 
     // 参数化查询；失败返回 false。查询幂等，断线自动重连并重试一次
     bool Query(const SqlTemplate& sql, const SqlParams& params, QueryResult& out);

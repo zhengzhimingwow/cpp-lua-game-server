@@ -9,6 +9,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+find_package(Protobuf CONFIG REQUIRED)
+find_package(Boost 1.74 CONFIG REQUIRED)
+
 # 编译告警配置
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     add_compile_options(
@@ -91,6 +94,40 @@ endfunction()
 generate_db_rows(sql/init.sql tables.gen.h --registry)
 generate_db_rows(tests/autosave_fixture.sql test_tables.gen.h)
 
+# 客户端、内部 gRPC 和测试协议隔离。一次生成同组文件，修改 import 也会重建。
+function(generate_proto_library target root prefix)
+    set(out "${GENERATED_DIR}/${target}")
+    set(import_path "${root}")
+    if(prefix)
+        # 只允许导入指定目录，防止客户端描述文件意外包含内部服务定义。
+        set(import_path "${prefix}=${root}/${prefix}")
+    endif()
+    set(outputs)
+    foreach(input IN LISTS ARGN)
+        file(RELATIVE_PATH relative "${root}" "${input}")
+        string(REGEX REPLACE "[.]proto$" "" stem "${relative}")
+        list(APPEND outputs "${out}/${stem}.pb.cc" "${out}/${stem}.pb.h")
+    endforeach()
+    add_custom_command(
+        OUTPUT ${outputs} "${out}/${target}.desc"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${out}"
+        COMMAND protobuf::protoc "--proto_path=${import_path}" "--cpp_out=${out}"
+                "--descriptor_set_out=${out}/${target}.desc" --include_imports ${ARGN}
+        DEPENDS protobuf::protoc ${ARGN}
+        COMMENT "Generating ${target} with protoc"
+        VERBATIM)
+    add_library(${target} STATIC ${outputs})
+    target_include_directories(${target} SYSTEM PUBLIC "${out}")
+    target_link_libraries(${target} PUBLIC protobuf::libprotobuf)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        # 新版 protoc 输出使用了 Clang 的 _Nonnull 标注，仅对生成文件关闭此告警。
+        target_compile_options(${target} PRIVATE -Wno-nullability-extension)
+    endif()
+endfunction()
+
+file(GLOB CLIENT_PROTOS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/proto/client/*.proto")
+generate_proto_library(client_proto "${CMAKE_CURRENT_SOURCE_DIR}/proto" client ${CLIENT_PROTOS})
+
 # 底座静态库 game_base（主程序与测试共用）
 add_library(game_base STATIC
     "${GENERATED_DIR}/db/tables.gen.h"
@@ -98,8 +135,10 @@ add_library(game_base STATIC
     src/core/logger.cpp
     src/core/timer.cpp
     src/core/app.cpp
-    src/net/tcp_server.cpp
+    src/net/ws_server.cpp
     src/script/lua_engine.cpp
+    src/script/lua_protocol.cpp
+    src/script/lua_protobuf.cpp
     src/script/lua_db.cpp
     src/db/mysql_conn.cpp
     src/db/db_proxy.cpp
@@ -109,7 +148,8 @@ add_library(game_base STATIC
 target_include_directories(game_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${GENERATED_DIR}")
 # MySQL 头文件按系统头处理，避免第三方头触发 -Wpedantic 告警
 target_include_directories(game_base SYSTEM PUBLIC "${MYSQL_INCLUDE_DIR}")
-target_link_libraries(game_base PUBLIC lua54 "${MYSQL_CLIENT_LIB}" Threads::Threads)
+target_link_libraries(game_base PUBLIC lua54 client_proto "${MYSQL_CLIENT_LIB}" Threads::Threads
+                               PRIVATE Boost::headers)
 
 # ============================================================================
 # 4. 游戏服务端主程序 (game_server)
@@ -132,3 +172,23 @@ target_link_libraries(test_persistence PRIVATE game_base)
 target_compile_definitions(test_persistence PRIVATE
     SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
     TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(test_async tests/test_async.cpp)
+    target_link_libraries(test_async PRIVATE game_base)
+    target_compile_definitions(test_async PRIVATE
+        SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
+        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    add_test(NAME lua_async COMMAND test_async)
+
+    generate_proto_library(test_proto "${CMAKE_CURRENT_SOURCE_DIR}/tests" ""
+                           "${CMAKE_CURRENT_SOURCE_DIR}/tests/lua_protobuf_fixture.proto")
+    add_executable(test_lua_protobuf tests/test_lua_protobuf.cpp)
+    target_link_libraries(test_lua_protobuf PRIVATE game_base test_proto)
+    add_test(NAME lua_protobuf COMMAND test_lua_protobuf)
+    add_test(NAME client_protocol
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_client_protocol.py"
+                "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
+    set_tests_properties(client_protocol PROPERTIES TIMEOUT 30)
+endif()

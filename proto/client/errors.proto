@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package game.client;
+
+// 客户端与服务端共用。已发布的编号不能改义，删除时保留编号。
+enum ErrorCode {
+  ERROR_OK = 0;                // 成功，不发送 S2C_Error。
+  ERROR_UNKNOWN_MESSAGE = 1;   // 消息号未注册。
+  ERROR_INVALID_PAYLOAD = 2;   // Protobuf 解码或字段转换失败。
+  ERROR_INVALID_ARGUMENT = 3;  // 消息结构合法，业务参数不合法。
+  ERROR_INTERNAL = 4;          // 处理器执行或响应编码失败。
+  ERROR_WRONG_DIRECTION = 5;   // 客户端发送了服务端下行消息。
+}

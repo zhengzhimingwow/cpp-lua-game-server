@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package game.internal.shared_item.v1;
+
+// 仅供 World 调用所属 GameSvr。所有写入均在事务提交后返回业务结果。
+service SharedItemService {
+  rpc GetItemCounts(GetItemCountsRequest) returns (GetItemCountsResponse);
+  rpc CostItem(CostOrder) returns (CostResult);
+  rpc QueryTx(CostOrder) returns (CostResult);
+  rpc CancelCost(CostOrder) returns (CostResult);
+  rpc GrantReward(RewardOrder) returns (RewardResult);
+}
+
+message PlayerRef {
+  int32 server_id = 1;  // 当前路由，迁服可变，不参与订单去重。
+  int64 user_id = 2;
+}
+
+message ItemAmount {
+  int64 item_id = 1;
+  int64 count = 2;  // 扣除和发放数量均为正整数。
+}
+
+message ItemBalance {
+  int64 item_id = 1;
+  int64 count = 2;
+  int64 version = 3;  // 每个 (user_id, item_id) 独立递增。
+}
+
+message GetItemCountsRequest {
+  PlayerRef player = 1;
+  repeated int64 item_ids = 2;
+}
+
+message GetItemCountsResponse {
+  // 按 item_id 匹配。未持有的道具也返回一项，数量为零。
+  repeated ItemBalance balances = 1;
+}
+
+// 扣减、核对和取消都带原单。即使取消先到，也能核验迟到的扣减。
+message CostOrder {
+  PlayerRef player = 1;
+  int64 tx_id = 2;
+  string source = 3;  // 稳定的玩法标识，例如 arena。
+  int64 order_id = 4;
+  ItemAmount cost = 5;
+}
+
+message CostResult {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    NOT_FOUND_YET = 1;  // 仅供 QueryTx 返回，原请求可能仍在途中。
+    DEBITED = 2;
+    INSUFFICIENT = 3;
+    CANCELLED = 4;  // 取消先到，已阻止后续扣除。
+    REFUNDED = 5;   // 已扣除，随后原额退回。
+  }
+
+  int64 tx_id = 1;
+  State state = 2;
+  ItemBalance balance = 3;  // 扣除或退款后的快照，非当前余额承诺。
+}
+
+// 重发同一份发奖单返回已记录的结果。不同道具在一个事务中入账。
+message RewardOrder {
+  PlayerRef player = 1;
+  int64 reward_id = 2;
+  string source = 3;
+  repeated ItemAmount items = 4;
+}
+
+message RewardResult {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    CREDITED = 1;
+    REJECTED = 2;
+  }
+
+  int64 reward_id = 1;
+  State state = 2;
+  repeated ItemBalance balances = 3;
+}

@@ -77,23 +77,33 @@ public:
     }
 
     static std::optional<Row> Decode(const QueryResult& data) {
-        if (data.rows.size() != 1 || data.columns.size() != Row::kColumns.size() ||
-            data.rows[0].size() != data.columns.size()) return std::nullopt;
+        if (data.rows.size() != 1) return std::nullopt;
+        return DecodeAt(data, 0);
+    }
+
+    static std::optional<Row> DecodeAt(const QueryResult& data, size_t index) {
+        if (index >= data.rows.size() || data.columns.size() != Row::kColumns.size() ||
+            data.rows[index].size() != data.columns.size()) return std::nullopt;
         Row row{};
         for (size_t i = 0; i < data.columns.size(); ++i) {
             const auto& col = Row::kColumns[i];
-            if (col.name != data.columns[i] || !col.Assign(row, data.rows[0][i])) return std::nullopt;
+            if (col.name != data.columns[i] || !col.Assign(row, data.rows[index][i])) return std::nullopt;
         }
         return row;
+    }
+
+    static SqlStatement Insert(const Row& row) {
+        SqlParams params;
+        params.reserve(Row::kColumns.size());
+        for (const auto& col : Row::kColumns) params.push_back(col.Read(row));
+        return {Row::kInsert, std::move(params)};
     }
 
     [[nodiscard]] SubmitStatus Create(const Row& row, DBCallback done) {
         const auto shard = Shard(row);
         if (shard < 0) return SubmitStatus::kInvalidArgument;
-        SqlParams params;
-        params.reserve(Row::kColumns.size());
-        for (const auto& col : Row::kColumns) params.push_back(col.Read(row));
-        return db_.AsyncExecute(shard, Row::kInsert, std::move(params), std::move(done));
+        auto insert = Insert(row);
+        return db_.AsyncExecute(shard, std::move(insert.sql), std::move(insert.params), std::move(done));
     }
 
     [[nodiscard]] SubmitStatus Load(const Row& key, DBCallback done) {

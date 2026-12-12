@@ -41,7 +41,7 @@ public:
     void TickClock(int64_t now_unix_sec);
 
     // 返回距离下一个定时器到期的毫秒数（用于主循环精准休眠）
-    int64_t NextExpireInMs(int64_t now_steady_ms, int64_t default_ms = 10) const;
+    int64_t NextExpireInMs(int64_t now_steady_ms, int64_t default_ms = 10);
 
 private:
     struct TimerNode {

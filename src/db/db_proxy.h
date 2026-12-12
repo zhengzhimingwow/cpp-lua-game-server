@@ -45,6 +45,8 @@ public:
                                             DBCallback callback);
     [[nodiscard]] SubmitStatus AsyncQuery(int64_t shard_key, SqlTemplate sql, SqlParams params,
                                           DBCallback callback);
+    [[nodiscard]] SubmitStatus AsyncInsertRows(int64_t shard_key, std::vector<SqlStatement> inserts,
+                                               DBCallback callback);
 
     size_t Poll(size_t max_callbacks = 128);
     size_t Pending() const { return pending_; }  // 主线程读取
@@ -58,11 +60,12 @@ private:
         DBCallback callback;
         DBResult result;
     };
-    enum class Operation { kQuery, kExecute };
+    struct Query : SqlStatement {};
+    struct Execute : SqlStatement {};
+    using Operation = std::variant<Query, Execute, std::vector<SqlStatement>>;
     enum class State { kStopped, kStarting, kRunning, kStopping };
 
-    SubmitStatus Submit(int64_t shard_key, Operation op, SqlTemplate sql, SqlParams params,
-                        DBCallback callback);
+    SubmitStatus Submit(int64_t shard_key, Operation op, DBCallback callback);
     void WorkerLoop(Worker& worker, MysqlConfig config, uint32_t keepalive_sec);
     void JoinWorkers();
 

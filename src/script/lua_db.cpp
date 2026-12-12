@@ -10,8 +10,10 @@ extern "C" {
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 
 namespace game::script {
 namespace {
@@ -20,6 +22,7 @@ using game::db::SnapshotColumn;
 using game::db::SnapshotTable;
 using game::db::UserStore;
 using game::db::generated::DUser;
+using game::db::generated::DUserWallet;
 
 int Reject(lua_State* L, const char* reason) {
     lua_pushboolean(L, false);
@@ -89,24 +92,25 @@ bool BindColumn(lua_State* L, int index, const SnapshotColumn& col, game::db::Sq
 }
 
 // 创建时复用同一份列定义。主键由服务端发号，不接受 Lua 覆盖。
-bool ReadNewUser(lua_State* L, DUser& row) {
-    const auto& columns = UserStore::Columns();
+template<class Row>
+bool ReadNewRow(lua_State* L, int source, Row& row) {
+    const auto& columns = game::db::TableStore<Row>::Columns();
     lua_pushnil(L);
-    while (lua_next(L, 1)) {
+    while (lua_next(L, source)) {
         if (lua_type(L, -2) != LUA_TSTRING) return false;
         const auto name = ReadString(L, -2);
         const auto it = std::find_if(columns.begin(), columns.end(),
             [name](const SnapshotColumn& col) { return col.name == name; });
         if (it == columns.end()) return false;
         const auto index = static_cast<size_t>(it - columns.begin());
-        if (index == DUser::kKeys.front()) return false;
+        if (index == Row::kKeys.front()) return false;
         const auto value = ReadValue(L, *it);
         if (!value) return false;
         std::visit([&](auto field) {
             using T = std::remove_reference_t<decltype(row.*field)>;
             if constexpr (std::is_same_v<T, std::string>) row.*field = value->StrVal();
             else row.*field = static_cast<T>(value->IntVal());
-        }, DUser::kColumns[index].member);
+        }, Row::kColumns[index].member);
         lua_pop(L, 1);
     }
     return true;
@@ -156,21 +160,21 @@ std::optional<game::db::SqlTemplate> BindUpdate(lua_State* L, const game::db::Sn
     return plan.Update(selected);
 }
 
-// 完整行与快照均按 DDL 派生的列描述解码。
-bool PushRecord(lua_State* L, const game::db::QueryResult& data, const SnapshotTable* table) {
+// 快照仅返回完整主键和本表可写字段。
+bool PushRecord(lua_State* L, const game::db::QueryResult& data, const SnapshotTable& table) {
     if (data.rows.empty()) {
         lua_pushnil(L);
         return true;
     }
-    const size_t keys = table ? table->keys.size() : 0;
-    const auto& fields = table ? table->fields : UserStore::Columns();
+    const size_t keys = table.keys.size();
+    const auto& fields = table.fields;
     if (data.rows.size() != 1 || data.columns.size() != keys + fields.size() ||
         data.rows[0].size() != data.columns.size()) return false;
     lua_createtable(L, 0, static_cast<int>(data.columns.size()));
     for (size_t i = 0; i < data.columns.size(); ++i) {
         const auto& key = data.columns[i];
         const auto& value = data.rows[0][i];
-        const auto& col = i < keys ? table->keys[i] : fields[i - keys];
+        const auto& col = i < keys ? table.keys[i] : fields[i - keys];
         if (key != col.name) {
             lua_pop(L, 1);
             return false;
@@ -196,9 +200,8 @@ bool PushRecord(lua_State* L, const game::db::QueryResult& data, const SnapshotT
 
 // 每次初始化 VM 都创建新的数据库上下文，旧回调通过弱引用识别已关闭的 VM。
 struct LuaEngine::Database {
-    explicit Database(game::db::DBProxy& db) : proxy(db), users(db), ids(db) {}
+    explicit Database(game::db::DBProxy& db) : proxy(db), ids(db) {}
     game::db::DBProxy& proxy;
-    game::db::UserStore users;
     game::idgen::IdAllocator ids;
 };
 
@@ -210,6 +213,62 @@ LuaEngine::LuaEngine() {
 
 void LuaEngine::InitDatabase(game::db::DBProxy& proxy) {
     db_ = std::make_shared<Database>(proxy);
+}
+
+// 启服和创角复用同一份列描述，未显式传入的字段也按生成行的零值发布。
+bool LuaEngine::PublishUserBase(const DUser& user) {
+    if (!PushGlobalFunc("OnUserBase")) return true;
+    lua_createtable(L_, 0, DUser::kColumns.size());
+    for (const auto& column : DUser::kColumns) {
+        auto value = column.Read(user);
+        if (value.IsInt()) lua_pushinteger(L_, value.IntVal());
+        else lua_pushlstring(L_, value.StrVal().data(), value.StrVal().size());
+        lua_setfield(L_, -2, column.name.data());
+    }
+    return ProtectedCall(1, 0, "OnUserBase");
+}
+
+bool LuaEngine::PreloadUsers() {
+    if (!PushGlobalFunc("OnUserBase")) return true;  // 独立脚本可以不使用常驻数据
+    lua_pop(L_, 2);
+    auto& db = db_->proxy;
+    // 此时尚未监听 WebSocket。只在初始化期间等候，逐页派发，不把全服结果压入回包队列。
+    auto query = [&](game::db::SqlTemplate sql, game::db::SqlParams params) {
+        game::db::DBResult result;
+        using namespace std::chrono_literals;
+        while (db.Pending()) {
+            if (!db.Poll()) std::this_thread::sleep_for(1ms);
+        }
+        const auto status = db.AsyncQuery(0, std::move(sql), std::move(params),
+            [&](game::db::DBResult r) { result = std::move(r); });
+        if (status == game::db::SubmitStatus::kAccepted) {
+            while (!db.Poll(1)) std::this_thread::sleep_for(1ms);
+        }
+        return result;
+    };
+    auto schema = query("SELECT TABLE_NAME FROM information_schema.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = ? AND TABLE_NAME IN (?, ?)",
+                        {"gold", "d_user", "d_user_wallet"});
+    if (!schema.ok || schema.data.rows.size() != 1 || schema.data.rows[0][0] != "d_user_wallet") {
+        LOG_ERROR("[DB] Check sql/migrations/20261212_split_wallet.sql before startup");
+        return false;
+    }
+    constexpr int page_size = 512;
+    int64_t cursor = 0;
+    size_t count = 0;
+    for (;;) {
+        auto page = query(DUser::kSelectPage, {cursor, page_size});
+        if (!page.ok) return false;
+        for (size_t i = 0; i < page.data.rows.size(); ++i) {
+            auto user = UserStore::DecodeAt(page.data, i);
+            if (!user || user->user_id <= cursor || !PublishUserBase(*user)) return false;
+            cursor = user->user_id;
+            ++count;
+        }
+        if (page.data.rows.size() < page_size) break;
+    }
+    LOG_INFO("[DB] Loaded %zu resident player bases", count);
+    return true;
 }
 
 bool LuaEngine::RegisterSnapshotTable(SnapshotTable table) {
@@ -262,7 +321,7 @@ int LuaEngine::SubmitRecord(lua_State* L, bool save) {
     lua_pushvalue(L, cb);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
     auto callback = [weak = std::weak_ptr(engine->db_), engine, table, ref, save](game::db::DBResult r) {
-        if (!weak.expired()) engine->OnRecordResult(ref, save, r, table);
+        if (!weak.expired()) engine->OnRecordResult(ref, save, r, *table);
     };
     const auto status = save
         ? engine->db_->proxy.AsyncExecute(shard, std::move(*update), std::move(params), std::move(callback))
@@ -296,26 +355,29 @@ int LuaEngine::L_NextId(lua_State* L) {
 int LuaEngine::L_DbInsertUser(lua_State* L) {
     auto* engine = FromLua(L);
     if (!engine || !engine->db_) return Reject(L, "db_disabled");
-    luaL_checktype(L, 1, LUA_TTABLE);
-    luaL_checktype(L, 2, LUA_TFUNCTION);
+    if (lua_gettop(L) != 3 || !lua_istable(L, 1) || !lua_istable(L, 2) || !lua_isfunction(L, 3))
+        return Reject(L, "invalid_argument");
     DUser row;
-    if (!ReadNewUser(L, row)) return Reject(L, "invalid_fields");
+    DUserWallet wallet;
+    if (!ReadNewRow(L, 1, row) || !ReadNewRow(L, 2, wallet)) return Reject(L, "invalid_fields");
     if (row.account.empty() || row.server_id <= 0) return Reject(L, "invalid_argument");
     const auto next = engine->db_->ids.Next(row.server_id, "user");
     if (next.error) return Reject(L, next.error);
 
     row.user_id = next.id;
-    lua_pushvalue(L, 2);
+    wallet.user_id = next.id;
+    lua_pushvalue(L, 3);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    const auto status = engine->db_->users.Create(row,
-        [weak = std::weak_ptr(engine->db_), engine, ref, uid = next.id](game::db::DBResult r) {
+    const auto status = game::db::CreatePlayer(engine->db_->proxy, row, wallet,
+        [weak = std::weak_ptr(engine->db_), engine, ref, row](game::db::DBResult r) {
             if (weak.expired()) return;
+            if (r.ok && !engine->PublishUserBase(row)) r.ok = false;
             auto* state = engine->L_;
             lua_pushcfunction(state, &LuaEngine::TracebackHandler);
             lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
             luaL_unref(state, LUA_REGISTRYINDEX, ref);
             lua_pushboolean(state, r.ok);
-            if (r.ok) lua_pushinteger(state, uid);
+            if (r.ok) lua_pushinteger(state, row.user_id);
             else lua_pushnil(state);
             lua_pushinteger(state, r.error_code);
             engine->ProtectedCall(3, 0, "db_insert_user");
@@ -323,45 +385,8 @@ int LuaEngine::L_DbInsertUser(lua_State* L) {
     return FinishSubmit(L, ref, status);
 }
 
-int LuaEngine::L_DbLoadUser(lua_State* L) {
-    return SubmitUserRequest(L, false);
-}
-
-int LuaEngine::L_DbSaveUser(lua_State* L) {
-    return SubmitUserRequest(L, true);
-}
-
-int LuaEngine::SubmitUserRequest(lua_State* L, bool save) {
-    auto* engine = FromLua(L);
-    if (!engine || !engine->db_) return Reject(L, "db_disabled");
-
-    const lua_Integer user_id = luaL_checkinteger(L, 1);
-    if (user_id <= 0) return Reject(L, "invalid_argument");
-    if (save) {
-        // (uid, values, callback) 转为 ("d_user", {user_id = uid}, values, callback)。
-        luaL_checktype(L, 2, LUA_TTABLE);
-        luaL_checktype(L, 3, LUA_TFUNCTION);
-        lua_pushstring(L, DUser::kTable);
-        lua_replace(L, 1);
-        lua_createtable(L, 0, 1);
-        lua_pushinteger(L, user_id);
-        lua_setfield(L, -2, UserStore::Snapshot().keys.front().name.c_str());
-        lua_insert(L, 2);
-        return SubmitRecord(L, true);
-    }
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    lua_pushvalue(L, 2);
-    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    // 回调只在主线程运行。若旧 VM 已关闭，其 Registry 也已销毁，不能再使用旧引用。
-    auto callback = [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
-        if (!weak.expired()) engine->OnRecordResult(ref, false, r, nullptr);
-    };
-    const auto status = engine->db_->users.Load(DUser{.user_id = user_id}, std::move(callback));
-    return FinishSubmit(L, ref, status);
-}
-
 void LuaEngine::OnRecordResult(int ref, bool save, const game::db::DBResult& result,
-                               const SnapshotTable* table) {
+                               const SnapshotTable& table) {
     lua_pushcfunction(L_, &LuaEngine::TracebackHandler);
     lua_rawgeti(L_, LUA_REGISTRYINDEX, ref);
     luaL_unref(L_, LUA_REGISTRYINDEX, ref);
@@ -371,15 +396,13 @@ void LuaEngine::OnRecordResult(int ref, bool save, const game::db::DBResult& res
     } else if (save) {
         lua_pushinteger(L_, result.affected_rows);
     } else if (!PushRecord(L_, result.data, table)) {
-        LOG_ERROR("[DBProxy] Unexpected result for %s", table ? table->name.c_str() : DUser::kTable);
+        LOG_ERROR("[DBProxy] Unexpected result for %s", table.name.c_str());
         lua_pop(L_, 1);
         lua_pushboolean(L_, false);
         lua_pushnil(L_);
     }
     lua_pushinteger(L_, result.error_code);
-    const char* context = table ? (save ? "db_save_record" : "db_load_record")
-                                : (save ? "db_save_user" : "db_load_user");
-    ProtectedCall(3, 0, context);
+    ProtectedCall(3, 0, save ? "db_save_record" : "db_load_record");
 }
 
 }  // namespace game::script

@@ -185,7 +185,11 @@ int TimerManager::Tick(int64_t now_steady_ms) {
     return fired;
 }
 
-int64_t TimerManager::NextExpireInMs(int64_t now_steady_ms, int64_t default_ms) const {
+int64_t TimerManager::NextExpireInMs(int64_t now_steady_ms, int64_t default_ms) {
+    // 已完成的异步请求会取消超时定时器，计算唤醒时间前跳过这些堆顶节点。
+    while (!heap_.empty() && cancelled_.erase(heap_.top().id)) {
+        heap_.pop();
+    }
     if (heap_.empty()) {
         return default_ms;
     }

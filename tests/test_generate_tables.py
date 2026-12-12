@@ -29,6 +29,14 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn("std::int32_t step{};", out)
         self.assertIn('FROM `d_user` WHERE `user_id` = ?"', out)
         self.assertIn("add(TableStore<DUser>::Snapshot())", out)
+        self.assertIn("add(TableStore<DUserWallet>::Snapshot())", out)
+        base = out.split("struct DUser {")[1].split("\n};")[0]
+        wallet = out.split("struct DUserWallet {")[1].split("\n};")[0]
+        self.assertNotIn("gold", base)
+        self.assertIn("FROM `d_user` WHERE `user_id` > ? ORDER BY `user_id` LIMIT ?", base)
+        self.assertIn("std::int64_t gold{};", wallet)
+        self.assertIn('FROM `d_user_wallet` WHERE `user_id` = ?"', wallet)
+        self.assertNotIn("&DUserWallet::level", wallet)
         self.assertNotIn("add(TableStore<DIdAlloc>", out)
 
     def test_forbid_business_defaults(self):

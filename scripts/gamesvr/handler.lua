@@ -4,10 +4,6 @@
 
 local M = {}
 
--- 示例协议号（后续接入 Protobuf 统一管理）
-local MSG_ECHO      = 1001  -- 业务测试回显
-local MSG_GM_RELOAD = 9999  -- 内部热更新指令：payload 为模块名，如 "gamesvr.handler"
-
 function M.on_connect(conn_id, peer_addr)
     G.State.sessions[conn_id] = {
         peer = peer_addr,
@@ -17,32 +13,17 @@ function M.on_connect(conn_id, peer_addr)
     cpp.log_info(string.format("[Handler] Session created conn_id=%d peer=%s", conn_id, peer_addr))
 end
 
-function M.on_message(conn_id, msg_id, payload)
-    local sess = G.State.sessions[conn_id]
-    if not sess then
-        cpp.log_warn(string.format("[Handler] Message from unknown conn_id=%d", conn_id))
-        return
+-- 函数名对应 proto 的请求名。成功时返回响应名和字段表，失败时返回共享错误码。
+function M.C2S_Echo(sess, req)
+    -- 为帧中的消息号、Protobuf 字段头和回包计数留出空间。
+    if #req.data == 0 or #req.data > 1024 * 1024 - 32 then
+        return cpp.ErrorCode.ERROR_INVALID_ARGUMENT
     end
-    sess.msg_count = sess.msg_count + 1
+    return "S2C_Echo", { data = req.data, count = sess.msg_count }
+end
 
-    if msg_id == MSG_ECHO then
-        local reply = string.format("v1:count=%d:%s", sess.msg_count, payload)
-        cpp.log_info(string.format("[Handler] Echo conn_id=%d reply='%s'", conn_id, reply))
-        cpp.send(conn_id, MSG_ECHO, reply)
-        return
-    end
-
-    if msg_id == MSG_GM_RELOAD then
-        local mod_name = payload
-        local ok, reason = G.reload(mod_name)
-        cpp.log_audit(0, 0, "GM_HOT_RELOAD",
-            string.format("conn_id=%d | mod=%s | ok=%s | reason=%s",
-                conn_id, mod_name, tostring(ok), tostring(reason)))
-        cpp.send(conn_id, MSG_GM_RELOAD, ok and "reload_ok" or ("reload_fail:" .. reason))
-        return
-    end
-
-    cpp.log_warn(string.format("[Handler] Unknown msg_id=%d from conn_id=%d", msg_id, conn_id))
+function M.C2S_Ping(_, req)
+    return "S2C_Pong", { nonce = req.nonce, server_time_ms = cpp.now_ms() }
 end
 
 function M.on_close(conn_id, reason)

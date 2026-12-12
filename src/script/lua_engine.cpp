@@ -41,7 +41,7 @@ int LuaEngine::TracebackHandler(lua_State* L) {
 
 bool LuaEngine::Init(const std::string& script_dir,
                      const std::string& entry_file,
-                     game::net::TcpServer* tcp_server,
+                     game::net::WsServer* ws_server,
                      game::core::TimerManager* timers,
                      game::db::DBProxy* db) {
     if (L_) {
@@ -49,8 +49,9 @@ bool LuaEngine::Init(const std::string& script_dir,
         return false;
     }
 
-    tcp_server_ = tcp_server;
+    ws_server_ = ws_server;
     timers_ = timers;
+    if (!InitProtocol()) return false;
 
     L_ = luaL_newstate();
     if (!L_) {
@@ -101,6 +102,11 @@ bool LuaEngine::Init(const std::string& script_dir,
     }
     lua_pop(L_, 1);  // pop TracebackHandler
 
+    if (db && !PreloadUsers()) {
+        LOG_ERROR("[Lua] Failed to preload player bases, aborting startup");
+        Shutdown();
+        return false;
+    }
     LOG_INFO("[Lua] Lua 5.4 VM initialized successfully.");
     return true;
 }
@@ -119,6 +125,7 @@ void LuaEngine::Shutdown() {
 
     lua_close(L_);
     L_ = nullptr;
+    protocol_.reset();
     LOG_INFO("[Lua] Lua VM closed.");
 }
 
@@ -129,10 +136,12 @@ void LuaEngine::RegisterCppModule() {
         {"log_warn",         &LuaEngine::L_LogWarn},
         {"log_error",        &LuaEngine::L_LogError},
         {"log_audit",        &LuaEngine::L_LogAudit},
-        {"send",             &LuaEngine::L_Send},
+        {"send_proto",       &LuaEngine::L_SendProto},
+        {"message_stats",    &LuaEngine::L_MessageStats},
         {"close",            &LuaEngine::L_Close},
         {"now_sec",          &LuaEngine::L_NowSec},
         {"now_ms",           &LuaEngine::L_NowMs},
+        {"steady_ms",        &LuaEngine::L_SteadyMs},
         {"get_datetime",     &LuaEngine::L_GetDateTime},
         {"get_date_int",     &LuaEngine::L_GetDateInt},
         {"is_same_day",      &LuaEngine::L_IsSameDay},
@@ -140,8 +149,6 @@ void LuaEngine::RegisterCppModule() {
         {"add_timer_once",   &LuaEngine::L_AddTimerOnce},
         {"add_timer_repeat", &LuaEngine::L_AddTimerRepeat},
         {"cancel_timer",     &LuaEngine::L_CancelTimer},
-        {"db_load_user",     &LuaEngine::L_DbLoadUser},
-        {"db_save_user",     &LuaEngine::L_DbSaveUser},
         {"db_insert_user",   &LuaEngine::L_DbInsertUser},
         {"snapshot_tables",  &LuaEngine::L_SnapshotTables},
         {"db_load_record",   &LuaEngine::L_DbLoadRecord},
@@ -152,6 +159,9 @@ void LuaEngine::RegisterCppModule() {
     };
 
     luaL_newlib(L_, kCppFuncs);
+    RegisterProtocol();
+    lua_pushboolean(L_, db_ != nullptr);
+    lua_setfield(L_, -2, "db_enabled");
     lua_setglobal(L_, "cpp");
 }
 
@@ -179,16 +189,16 @@ bool LuaEngine::ProtectedCall(int nargs, int nresults, const char* context) {
     return true;
 }
 
-void LuaEngine::PushDateTimeTable(const game::core::DateTime& dt) {
-    lua_createtable(L_, 0, 8);
-    lua_pushinteger(L_, dt.year);    lua_setfield(L_, -2, "year");
-    lua_pushinteger(L_, dt.month);   lua_setfield(L_, -2, "month");
-    lua_pushinteger(L_, dt.day);     lua_setfield(L_, -2, "day");
-    lua_pushinteger(L_, dt.hour);    lua_setfield(L_, -2, "hour");
-    lua_pushinteger(L_, dt.minute);  lua_setfield(L_, -2, "minute");
-    lua_pushinteger(L_, dt.second);  lua_setfield(L_, -2, "second");
-    lua_pushinteger(L_, dt.weekday); lua_setfield(L_, -2, "weekday");
-    lua_pushinteger(L_, dt.yday);    lua_setfield(L_, -2, "yday");
+void LuaEngine::PushDateTimeTable(lua_State* L, const game::core::DateTime& dt) {
+    lua_createtable(L, 0, 8);
+    lua_pushinteger(L, dt.year);    lua_setfield(L, -2, "year");
+    lua_pushinteger(L, dt.month);   lua_setfield(L, -2, "month");
+    lua_pushinteger(L, dt.day);     lua_setfield(L, -2, "day");
+    lua_pushinteger(L, dt.hour);    lua_setfield(L, -2, "hour");
+    lua_pushinteger(L, dt.minute);  lua_setfield(L, -2, "minute");
+    lua_pushinteger(L, dt.second);  lua_setfield(L, -2, "second");
+    lua_pushinteger(L, dt.weekday); lua_setfield(L, -2, "weekday");
+    lua_pushinteger(L, dt.yday);    lua_setfield(L, -2, "yday");
 }
 
 void LuaEngine::OnConnect(game::net::ConnId conn_id, const std::string& peer_addr) {
@@ -196,14 +206,6 @@ void LuaEngine::OnConnect(game::net::ConnId conn_id, const std::string& peer_add
     lua_pushinteger(L_, static_cast<lua_Integer>(conn_id));
     lua_pushlstring(L_, peer_addr.data(), peer_addr.size());
     ProtectedCall(2, 0, "OnConnect");
-}
-
-void LuaEngine::OnMessage(game::net::ConnId conn_id, uint16_t msg_id, std::string_view payload) {
-    if (!PushGlobalFunc("OnMessage")) return;
-    lua_pushinteger(L_, static_cast<lua_Integer>(conn_id));
-    lua_pushinteger(L_, static_cast<lua_Integer>(msg_id));
-    lua_pushlstring(L_, payload.data(), payload.size());
-    ProtectedCall(3, 0, "OnMessage");
 }
 
 void LuaEngine::OnClose(game::net::ConnId conn_id, const std::string& reason) {
@@ -215,7 +217,7 @@ void LuaEngine::OnClose(game::net::ConnId conn_id, const std::string& reason) {
 
 void LuaEngine::OnClockEvent(const char* lua_func_name, const game::core::DateTime& dt) {
     if (!PushGlobalFunc(lua_func_name)) return;
-    PushDateTimeTable(dt);
+    PushDateTimeTable(L_, dt);
     ProtectedCall(1, 0, lua_func_name);
 }
 
@@ -225,12 +227,8 @@ bool LuaEngine::OnShutdown() {
 }
 
 int LuaEngine::FlushRecords() {
-    const char* hook = "OnFlushRecords";
-    if (!PushGlobalFunc(hook)) {
-        hook = "OnFlushPlayers";  // 兼容已有业务入口
-        if (!PushGlobalFunc(hook)) return 0;
-    }
-    if (!ProtectedCall(0, 1, hook)) return -1;
+    if (!PushGlobalFunc("OnFlushRecords")) return 0;
+    if (!ProtectedCall(0, 1, "OnFlushRecords")) return -1;
     const auto remaining = lua_isinteger(L_, -1) ? lua_tointeger(L_, -1) : -1;
     lua_pop(L_, 1);
     return remaining >= 0 && remaining <= INT_MAX ? static_cast<int>(remaining) : -1;
@@ -247,12 +245,10 @@ bool LuaEngine::ReloadModule(const std::string& mod_name) {
     return ok;
 }
 
-void LuaEngine::ReleaseTimerRef(game::core::TimerId id) {
+void LuaEngine::ReleaseTimerRef(lua_State* L, game::core::TimerId id) {
     auto it = timer_refs_.find(id);
     if (it != timer_refs_.end()) {
-        if (L_) {
-            luaL_unref(L_, LUA_REGISTRYINDEX, it->second);
-        }
+        luaL_unref(L, LUA_REGISTRYINDEX, it->second);
         timer_refs_.erase(it);
     }
 }
@@ -291,27 +287,12 @@ int LuaEngine::L_LogAudit(lua_State* L) {
     return 0;
 }
 
-int LuaEngine::L_Send(lua_State* L) {
-    auto* engine = FromLua(L);
-    if (!engine || !engine->tcp_server_) {
-        lua_pushboolean(L, 0);
-        return 1;
-    }
-    auto conn_id = static_cast<game::net::ConnId>(luaL_checkinteger(L, 1));
-    auto msg_id  = static_cast<uint16_t>(luaL_checkinteger(L, 2));
-    size_t len = 0;
-    const char* data = luaL_checklstring(L, 3, &len);
-    bool ok = engine->tcp_server_->Send(conn_id, msg_id, std::string_view(data, len));
-    lua_pushboolean(L, ok ? 1 : 0);
-    return 1;
-}
-
 int LuaEngine::L_Close(lua_State* L) {
     auto* engine = FromLua(L);
-    if (engine && engine->tcp_server_) {
+    if (engine && engine->ws_server_) {
         auto conn_id = static_cast<game::net::ConnId>(luaL_checkinteger(L, 1));
         const char* reason = luaL_optstring(L, 2, "lua_close");
-        engine->tcp_server_->Close(conn_id, reason);
+        engine->ws_server_->Close(conn_id, reason);
     }
     return 0;
 }
@@ -326,12 +307,16 @@ int LuaEngine::L_NowMs(lua_State* L) {
     return 1;
 }
 
+int LuaEngine::L_SteadyMs(lua_State* L) {
+    lua_pushinteger(L, static_cast<lua_Integer>(game::core::TimeUtil::SteadyMs()));
+    return 1;
+}
+
 int LuaEngine::L_GetDateTime(lua_State* L) {
-    auto* engine = FromLua(L);
     int64_t ts = lua_isnoneornil(L, 1)
                      ? game::core::TimeUtil::NowSec()
                      : static_cast<int64_t>(luaL_checkinteger(L, 1));
-    engine->PushDateTimeTable(game::core::TimeUtil::GetDateTime(ts));
+    PushDateTimeTable(L, game::core::TimeUtil::GetDateTime(ts));
     return 1;
 }
 
@@ -378,7 +363,7 @@ int LuaEngine::L_AddTimerOnce(lua_State* L) {
         lua_State* state = engine->L_;
         lua_pushcfunction(state, &LuaEngine::TracebackHandler);
         lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
-        engine->ReleaseTimerRef(*id);
+        engine->ReleaseTimerRef(state, *id);
         engine->ProtectedCall(0, 0, "LuaTimerOnce");
     });
     *id = tid;
@@ -418,7 +403,7 @@ int LuaEngine::L_CancelTimer(lua_State* L) {
         auto tid = static_cast<game::core::TimerId>(luaL_checkinteger(L, 1));
         if (engine->timer_refs_.contains(tid)) {
             engine->timers_->Cancel(tid);
-            engine->ReleaseTimerRef(tid);
+            engine->ReleaseTimerRef(L, tid);
         }
     }
     return 0;
