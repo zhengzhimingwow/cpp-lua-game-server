@@ -1,0 +1,29 @@
+# Local build output and CMake state
+/build/
+/build-*/
+/cmake-build-*/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/compile_commands.json
+/CMakeUserPresets.json
+*.o
+*.a
+*.dSYM/
+
+# Runtime data and developer environment
+/logs/
+*.log
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+
+# Tool caches and OS metadata
+__pycache__/
+*.py[cod]
+.cache/
+.DS_Store
+._*

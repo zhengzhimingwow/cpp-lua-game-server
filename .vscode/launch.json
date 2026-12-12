@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Run / Debug game_server",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/game_server",
+      "args": [
+        "gamesvr"
+      ],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "CMake: Configure & Build (Debug)",
+      "terminal": "integrated"
+    }
+  ]
+}

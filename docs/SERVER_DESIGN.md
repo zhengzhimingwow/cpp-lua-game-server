@@ -1,0 +1,753 @@
+# 高性能 C++ / Lua 分布式游戏服务端架构设计文档
+
+> C++ 负责主循环、网络、DBProxy、动态表登记和号段发号器，Lua 负责业务状态、通用自动存盘与热更新。第 4.4 至 4.8 节介绍数据库和存盘接口，第 5 章介绍分段 ID。账号鉴权、客户端登录和分布式组网进度见第 9 章。
+
+---
+
+## 1. 设计目标与历史痛点规避清单
+
+针对传统 `纯 C++ 单线程 Svr + World` 架构在长线运营中的典型痛点，本框架在设计阶段即制定强制性的架构规避方案：
+
+| 传统痛点 | 根因分析 | 本框架规避方案 |
+| :--- | :--- | :--- |
+| **1. 无法热更新，修小 Bug 必须停服重启** | 业务逻辑全部编译在 C++ 二进制中 | **C++ 底层 + Lua 5.4 业务层**分离；支持 Lua 逻辑模块不停机热重载 + 配置表热重载 + 玩法熔断开关 |
+| **2. World 扣道具/发奖与 Svr 同步繁琐，易出现连点刷漏洞** | 异步回调碎片化；资产权威不统一；缺乏操作锁与幂等号 | **Lua 协程化 RPC** 消除回调地狱；严格**单一权威 + 交易锁（防连点）+ 唯一流水号幂等 + 离线邮件兜底**；高频玩法支持资产临时托管 |
+| **3. 无合服设计，老服变鬼服空转，运营成本高** | 早期使用单服自增 ID 导致合服冲突；一服一机强绑定 | **区服分段 + 持久化号段发号**（天然全局唯一且对 InnoDB 友好）；网关按 `server_id` 路由支持**多服混布 / 单进程多逻辑服**；从建表起贯彻合服友好铁律 |
+| **4. 异步落盘乱序覆盖 / 宕机大面积回档** | 多线程写库无序，仅靠关服写库 | **内存修改 + 字段级脏标记 + 分时错峰异步写库 + 按分片键保序 + 关键资产逻辑同步 + 下线/关服兜底** |
+
+---
+
+## 2. 整体系统拓扑与进程模型
+
+下图展示目标拓扑。当前可执行程序是单进程 `game_server`，DBProxy 在进程内运行。
+
+```mermaid
+flowchart TB
+    Client["游戏客户端 (TCP / KCP + Protobuf)"]
+    
+    subgraph AccessLayer["接入层 (Stateless / 轻量长连接)"]
+        GW1["Gateway 1 (路由 / 加解密 / 限流)"]
+        GW2["Gateway 2 (支持多逻辑服接入)"]
+    end
+
+    subgraph LogicLayer["本服逻辑层 (Stateful, C++框架 + Lua业务)"]
+        SvrA["GameSvr 节点 A<br/>(支持承载单服 或 混布多个鬼服 server_id)"]
+        SvrB["GameSvr 节点 B"]
+    end
+
+    subgraph CrossLayer["跨服玩法层 (按玩法垂直拆分)"]
+        W_Arena["子 World: 跨服竞技场"]
+        W_Guild["子 World: 跨服公会战"]
+        W_Map["子 World: 跨服大世界/活动"]
+    end
+
+    subgraph DataLayer["数据持久层"]
+        DBProxy["DBProxy (按业务键分片，读写共用 FIFO 队列)"]
+        MySQL[("MySQL (主存储: 模块Blob + 关键关系表 + 发号表)")]
+        Redis[("Redis (按需可选: 排行榜 / 跨服共享 / 分布式锁)")]
+    end
+
+    Client <--> GW1 & GW2
+    GW1 & GW2 <--> SvrA & SvrB
+    GW1 & GW2 -. "直连或经Svr转发" .-> W_Arena & W_Guild & W_Map
+    SvrA & SvrB <-->|"内部高速 RPC (协程化)"| W_Arena & W_Guild & W_Map
+    SvrA & SvrB <--> DBProxy
+    W_Arena & W_Guild & W_Map -. "战绩/全局状态" .-> DBProxy
+    DBProxy <--> MySQL
+    SvrA & SvrB & W_Arena -. "可选" .-> Redis
+```
+
+### 各节点职责定义
+
+1. **Gateway（网关服，纯 C++）**
+   * 维护海量客户端长连接，负责封包/解包、加解密、心跳检测、限流防攻击。
+   * 维护 `session_id -> (server_id, game_svr_node)` 路由表，使**多个低活跃区服可透明混布在同一个 GameSvr 进程或同一台宿主机上**。
+2. **GameSvr（本服逻辑服，C++ 框架 + Lua 业务）**
+   * 玩家核心数据常驻内存，是玩家背包、货币、装备、角色属性的**唯一权威数据源（Source of Truth）**。
+   * 单线程主循环驱动，业务逻辑完全无锁。
+3. **World / 子 World（跨服玩法服，C++ 框架 + Lua 业务）**
+   * 复用与 GameSvr 相同的 C++ 底层底座，仅加载对应的跨服玩法 Lua 脚本。
+   * 按玩法拆分为独立进程（如 `world_arena`、`world_boss`），故障隔离，高负载玩法可独立扩容。
+4. **DBProxy（进程内 C++ 工作线程）**
+   * 每个工作线程独占一条 MySQL 连接，主循环通过队列提交请求和派发回调。
+   * 同一实例、同一 `user_id` 的读写按提交顺序执行。多个进程之间的资产一致性仍由所属 GameSvr 负责。
+
+---
+
+## 3. 核心架构：C++ 底层框架 + Lua 业务层
+
+### 3.1 职责边界划分
+
+| 层级 | 负责模块 | 变更频率 | 核心诉求 |
+| :--- | :--- | :--- | :--- |
+| **C++20 底层框架** | 网络引擎（Linux `epoll` / macOS `kqueue`）、主循环 Tick、分层时间轮定时器（Timing Wheel）、内存/对象池、Protobuf 编解码、异步 DB/RPC 通道、ID 发号器底层、Lua VM 管理与热更加载器、高性能日志（spdlog） | 极低 | 极致稳定、零内存泄漏、零业务锁、低延迟 |
+| **Lua 5.4 业务层** | 登录流程、背包/道具、任务、邮件、商城、活动、跨服 RPC 编排、扣费/发奖事务流程、脏数据标记调度、配置表逻辑 | 高频 | 开发敏捷、协程化异步写法、**不停机热更新** |
+
+### 3.2 单线程主循环 + Lua 协程调度模型
+
+当前 `App::Run` 在主线程依次派发 DB 回调、推进定时器、刷新日志和统计帧耗，再由 `TcpServer::Poll` 等待和处理网络事件。DB 工作线程只访问自己的连接和任务数据。下面是后续接入协程与 RPC 的目标模型。
+
+```text
+while (running) {
+    1. 网络收包（从独立 IO 线程的无锁队列批量拉取完整协议包）
+    2. 分发到 Lua 入口函数 -> 为需要跨服/查库的请求创建/唤醒 Lua Coroutine
+    3. 推进 C++ 时间轮定时器（触发定时分时存盘、活动开启/结束、RPC 超时检测）
+    4. 处理异步队列回包（DBProxy 回包、跨服 RPC 回包 -> 根据 session_id 唤醒挂起的 Lua Coroutine）
+    5. 批量刷出待发送网络包到 IO 发送队列
+    6. 控制帧耗统计（监控慢帧告警，如单帧 > 20ms 打印堆栈）
+}
+```
+
+> **为什么引入 Lua 协程？**
+> 在传统 C++ 单线程里，发一个跨服请求或查一次 DB 需要注册 Callback 并手写上下文结构体，嵌套两层就难以维护。借助 Lua 原生极轻量的 `coroutine.yield / resume`，我们可以把异步网络通信包装成**同步代码风格**：
+> ```lua
+> -- 看似同步代码，底层在等待 Svr 回包时自动 yield，绝不阻塞主循环和其他玩家
+> local ok, err = rpc.call_svr(player.svr_id, "CostItem", {
+>     tx_id = gen_tx_id(),
+>     player_id = player.id,
+>     item_id = 1001,
+>     count = 5,
+> })
+> if not ok then
+>     return send_error(player, err)
+> end
+> -- 确认 Svr 扣除成功后，继续执行 World 玩法逻辑
+> ```
+
+### 3.3 不停机热更新机制（规避痛点 1）
+
+要实现安全可靠的 Lua 热更新，必须在代码编写规范上强制执行 **“数据（State）与逻辑（Code）分离”**：
+
+1. **状态与函数分离规范**：
+   * 所有在线玩家数据、活动状态统一存放在全局持久数据表（如 `G.Players`、`G.WorldState`）中，**禁止把状态直接存在模块的局部 `local` 变量里**。
+   * 业务模块文件（如 `logic/bag.lua`）只定义纯逻辑函数与常量。
+2. **模块级热更新流程**：
+   * 运维通过 GM 指令触发 `reload("logic.bag")`。
+   * 热更器加载新文件编译生成新函数表，遍历更新旧模块表中的函数引用，并修正关键 `upvalue`（引用同一份 `G` 数据表）；新请求立刻执行新逻辑，在线玩家不断线、内存数据零丢失。
+3. **配置表热重载与紧急熔断**：
+   * 数值配置表统一由独立模块管理，支持原子替换整张配置表引用。
+   * 每个核心玩法与发奖入口内置配置开关，发现线上异常可秒级热更配置关闭入口止血。
+
+---
+
+## 4. 数据持久化与分时落盘架构
+
+遵循**“分级持久化 + 内存脏标记 + 分时错峰异步写库 + 关键资产逻辑同步”**原则。
+
+### 4.1 数据落盘分级策略
+
+| 数据类别 | 典型场景 | 落盘策略 |
+| :--- | :--- | :--- |
+| **强一致核心资产** | 充值发货、玩家间交易、拍卖行成交、创角/建公会唯一校验 | **实时 + 逻辑同步**（挂起当前玩家协程并加锁，等待 DBProxy 返回落盘成功后再回包客户端，同步写审计流水） |
+| **重要新增对象** | 抽卡获得极品角色/装备、系统发奖邮件 | **内存号段生成 UID + 实时高优异步队列**（尽快落盘降低崩溃回档风险） |
+| **高频可变状态** | 经验、等级、普通背包变更、任务进度、体力、坐标 | **内存修改 + 字段级脏标记 + 按行合并、错峰异步落盘** + 下线/切跨服/关服强制兜底 |
+| **审计与运营流水** | 货币变动、道具产销、战斗日志 | **异步批量写本地滚动日志文件**，由外部采集器异步入库/数仓（绝不阻塞主业务和主 DB） |
+
+### 4.2 MySQL 建表规范、字段级脏标记与分时错峰
+
+0. **数据库强制规范**：
+   * **分库与表前缀**：动态业务库 `game_svr_db` 表名统一以 **`d_`** 开头；静态配置库 `game_cfg_db` 表名统一以 **`s_`** 开头。
+   * **DDL 禁止非零默认值。所有业务初值由业务代码显式设置。** 建表和迁移脚本中，整数列只能省略默认值或使用 `DEFAULT 0`，字符串列省略 `DEFAULT`。生成的 C++ 行结构只做零值初始化。禁止把初始等级、金币、步长等业务规则写入 DDL、生成器或通用存储模板。
+     * 新角色初始等级 1 由 [player.create](../scripts/gamesvr/player.lua) 设置。发号器在首次分配号段时由 [IdAllocator](../src/idgen/id_allocator.cpp) 写入步长 10000。调整新记录初值时修改对应业务代码，已有记录按需单独迁移。
+   * **一张动态表只对应一个 C++ 行结构体。** [sql/init.sql](../sql/init.sql) 是构建时唯一的列定义来源。禁止在 C++、Lua 或额外配置里手工复制完整列清单。生成、存盘和加列流程见第 4.8 节。
+   * **更新已有记录时，只按表的完整主键定位。** 所有现有和新增业务表的手写 SQL、生成代码及自动存盘都遵循此规则。
+     * 单列主键只传该 ID。更新 `d_user` 只用 `WHERE user_id = ?`。若公会表以 `guild_id` 为主键，则只用 `WHERE guild_id = ?`。不得追加区服、账号或所属玩家等非主键字段来校验归属。
+     * 复合主键必须传齐全部主键列。只有 `server_id` 本身属于主键时，才用它定位记录。
+     * 业务层负责归属和权限。DBProxy 按分片键选择队列，SQL 按主键定位记录。第 5.2 节发号时比较旧上限和步长是为了控制并发，记录键仍为 `(server_id, biz_type)`。
+   * **字段类型白名单**：所有表字段**严格只允许使用 `VARCHAR`、`INT`、`BIGINT`**，禁止使用 `DATETIME`、`TIMESTAMP`、`BLOB`、`TEXT`、`FLOAT/DECIMAL` 等其他类型（所有时间统一用 `BIGINT` 存储 **UTC Unix 时间戳**）。
+   * **全球化多区域部署时间规范（国服 / 韩服等独立机房部署）**：
+     * 数据库与协议层统一存储和传输 **Unix 时间戳（`BIGINT`，秒/毫秒）**，避免数据库 `DATETIME/TIMESTAMP` 时区转换问题。
+     * 同一套服务端代码按发行地区独立部署（如国服机房 `TZ=Asia/Shanghai`，韩服机房 `TZ=Asia/Seoul`），不混服；业务层的跨天/跨周/活动定时与日志时间直接使用所在机房的系统本地时区（线程安全 `localtime_r`），运维层面统一保障机房/容器 `TZ` 配置一致。
+1. **模块拆分与存储**：
+   * 玩家基础数据存 `d_user`，后续按业务模块逐步新增 `d_` 表（做到对应业务再加表）。
+2. **动态表快照与错峰存盘（已实现）**
+   * 每条已登记记录首次变化时，注册 180 至 240 秒随机延时的一次性定时器。重复变更共用同一个期限，干净的记录无需定时器。
+   * 每条记录通过 `dirty_fields` 只跟踪变化字段的版本与原值。同一行的多个脏字段合并成一条 `UPDATE`。定时器、写入中的快照和失败次数按记录管理，回包逐字段确认。
+3. **DBProxy 保序（已实现）**
+   * 读写统一按 `shard_key % worker_count` 分片。玩家关联的各表都使用该玩家的 ID，公会或区服独立数据可选用公会 ID 或区服 ID。各分片串行执行，单个快照只更新一行。
+4. **优雅关服**
+   * 先冻结所有已跟踪记录的变更，再分批补交未确认的快照。等待回包期间保留 Lua VM，确认结果后再关闭队列。详见第 4.8 节。
+
+### 4.3 关于 Redis 的克制原则
+
+* **默认架构（两层最简）**：核心持久化直接采用 **`GameSvr 进程内存 ↔ DBProxy ↔ MySQL`**，不引入 Redis 作为玩家数据中间缓存层，避免维护三层状态一致性带来的隐蔽回档 Bug 和高昂内存成本。
+* **Redis 定位**：仅作为可选旁路组件，用于它最擅长的场景——**全服/跨服排行榜（ZSet）、全局分布式锁、跨服在线路由表**。
+* **异常退出风险**包括等待定时器、排队和重试期间尚未确认的进度。180 至 240 秒是正常情况下的首次存盘延时，故障时等待时间可能更长。不能接受回档的操作需单独设计持久化与恢复流程。
+
+### 4.4 GameSvr 与 World 的数据库访问约定
+
+GameSvr 和 World 可分别创建 `game::db::DBProxy`。主线程通过 `AsyncQuery`、`AsyncExecute` 或 `UserStore` 提交请求。工作线程通过 `MysqlConn` 调用 MySQL。SQL 模板在 C++ 中定义，Lua 和跨服 RPC 只传业务操作与参数。
+
+```cpp
+// user_id 同时用于选择队列和定位玩家。
+auto status = db.AsyncQuery(user_id,
+    "SELECT name FROM d_user WHERE user_id = ?",
+    {user_id}, [user_id](game::db::DBResult result) {
+        // 主线程根据 result.ok、result.error_code 和 result.data 处理结果。
+        // 回调时重新核对 user_id 对应的会话是否还有效。
+    });
+if (status != game::db::SubmitStatus::kAccepted) {
+    // 请求没有入队，调用方当场处理，不会收到回调。
+}
+```
+
+* **SQL 结构**由 C++ 控制。普通查询和写入使用编译期字面量模板。动态表由 `SnapshotPlan` 从已校验的表描述生成参数化 SQL。Lua 字段名只用于查找登记的列序号，禁止将 Lua 或 RPC 输入直接拼进 SQL。
+* **Quote 转义**在 DB 工作线程的执行连接上完成。调用方只传原始的 `SqlParams`，不要预先加引号或转义。整数由 `std::to_chars` 生成十进制文本。字符串由 [`mysql_real_escape_string_quote`](https://dev.mysql.com/doc/c-api/26.10/en/mysql-real-escape-string-quote.html) 按实际字节数和单引号上下文转义，外层单引号由 `MysqlConn` 添加。业务账号沿用 `sql/init.sql` 中的最小权限。
+* **模板检查**先于发包。每个 `?` 只能代表一个独立的值，数量必须与参数一致。模板禁止字符串字面量、反斜杠、注释和分号。反引号内只接受字母、数字和下划线。参数中的问号和其他特殊字符只作为数据处理。表名、列名和排序方向必须来自服务端确定的选项。
+* **文本协议**通过 [`mysql_real_query`](https://dev.mysql.com/doc/c-api/26.10/en/mysql-real-query.html) 一次发送完整语句。结果按行读取，用 [`mysql_fetch_lengths`](https://dev.mysql.com/doc/c-api/26.10/en/mysql-fetch-lengths.html) 取得每列字节数。长字符串和内嵌 NUL 都按原长度返回，`NULL` 沿用原接口的空字符串约定。游戏日志只记模板、错误码、行数和耗时，不打印展开后的 SQL 或可能含参数的数据库错误详情。
+* **动态表存盘**继续按列定义顺序生成部分更新模板。例如只改金币时使用 ``UPDATE `d_user` SET `gold` = ?, `updated_at` = ? WHERE `user_id` = ?``。字段组合数量不再影响服务端预处理句柄数。
+* **读写和重试**在发送前按语句类型区分。幂等读取走 `Query`，增删改走 `Execute`。模板首个关键字须在 [`TemplateError`](../src/db/mysql_conn.cpp) 的对应列表内。查询断线最多重试一次，在新连接上用原始参数重新转义。执行写入时若返回 `2013`，保留原始错误并重连，禁止自动重放，由业务对账。
+* **玩家读写**统一用全服唯一的主键 `user_id`。完整加载、进度更新和存盘读回核对都只用 `WHERE user_id = ?`。业务层处理会话、路由和账号权限，存储层不校验区服归属，也不从 UID 反推当前区服。
+* **区服信息**在创角时写入，完整加载时随角色资料返回。发号及按区服和账号查角色仍需 `server_id`。跨服资产操作见第 6 章。
+
+### 4.5 DBProxy 启动配置和队列行为
+
+启动前在测试实例上执行一次 `sql/init.sql`。从项目根目录运行以下命令，`GAME_DB_PASSWORD` 由本地环境或部署系统提供。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel 4
+GAME_DB_WORKERS=4 GAME_DB_QUEUE_CAPACITY=1024 ./build/game_server gamesvr 9001 scripts
+```
+
+| 环境变量 | 默认值 | 行为 |
+| --- | --- | --- |
+| `GAME_DB_PASSWORD` | 未设置 | 未设置时关闭数据库，保留 Echo 和热更新。设置非空密码后启用，显式空值会导致启动失败 |
+| `GAME_DB_HOST`、`GAME_DB_PORT` | `127.0.0.1`、`3306` | TCP 地址。若使用本地套接字，设 `GAME_DB_HOST=localhost` 并通过 `MYSQL_UNIX_PORT` 指定套接字路径 |
+| `GAME_DB_USER`、`GAME_DB_NAME` | `game_svr`、`game_svr_db` | 游戏进程使用业务账号，拒绝 `root` |
+| `GAME_DB_WORKERS` | `4` | 正整数，决定线程数、连接数和分片数 |
+| `GAME_DB_QUEUE_CAPACITY` | `1024` | 正整数，每个分片同时接收的未完成任务数上限 |
+| `GAME_DB_KEEPALIVE_SEC` | `30` | DBProxy 空闲探活间隔上限，单位为秒。设为 `0` 关闭主动探活，保留业务请求的断线处理 |
+| `GAME_SERVER_IDS` | 未设置 | 可选的逻辑服列表，例如 `1001,1002`。启用数据库后，默认 Lua 入口会异步预热这些区服的 `user` 号段。未配置时首次申请触发预热 |
+
+启用数据库后，所有连接就绪才会加载 Lua 并监听端口。任一连接初始化失败会回收已经启动的线程并退出。每条连接的建立、使用和关闭都在同一个工作线程完成，参见 [MySQL 多线程客户端说明](https://dev.mysql.com/doc/c-api/26.10/en/c-api-threaded-clients.html)。
+
+```text
+主线程提交 → 分片键 % N → 对应分片的 FIFO 队列 → 独占连接执行 SQL
+工作线程返回结果 → 回包队列 → 主线程 DBProxy::Poll → Lua / C++ 回调
+```
+
+* 在创建 DBProxy 的主线程提交任务、调用 `Poll`、读取 `Pending` 和停服。每帧默认派发最多 128 个回调。回调不占用队列锁，可继续提交新任务。
+* 同一玩家先写后读时，查询会在前面的写操作结束后执行。写操作失败也会回调，后续请求继续执行。不同分片可以并行，跨分片没有全局执行顺序。多条队列请求不构成数据库事务。
+* 容量计入排队、正在执行及已完成但尚未派发的任务，派发前释放名额。默认每个实例最多有 4096 个未派发任务，单一热点分片最多 1024 个。容量按任务数计算，大结果集仍需分页。
+* 分片达到 80% 时记录 `Backlog`，满载时立即拒绝新请求并记录 `Queue full`。两类告警分别按分片限频，每 5 秒最多记录一次。满载时不能改投其他分片，否则会破坏顺序。
+* C++ 提交返回 `kAccepted` 后，每个请求派发一次 `DBResult`。检查 `ok` 后再读查询结果 `data` 或写入影响行数 `affected_rows`。失败可读取 `error_code`，`error` 可能含参数，仅供内部诊断。其他提交结果有 `kQueueFull`、`kNotRunning`、`kInvalidArgument`、`kWrongThread`。
+
+#### 连接字符集与空闲保活
+
+* 建连及重连时设置客户端字符集，默认 `utf8mb4`。执行一次 `SELECT @@SESSION.wait_timeout, @@SESSION.character_set_client, @@SESSION.character_set_connection`，核对客户端与服务端的字符集。如果查询失败或字符集不一致，连接初始化失败。禁止业务代码使用 `SET NAMES`、`SET CHARACTER SET` 等语句单独改变服务端字符集。
+* 实际探活间隔取配置值和 [MySQL 会话空闲超时](https://dev.mysql.com/doc/refman/26.10/en/server-system-variables.html#sysvar_wait_timeout)一半中的较小值。无法解析超时数字时使用配置间隔。若链路上的代理会提前关闭空闲连接，应将配置间隔调到代理超时以内并留出余量。
+* 队列连续空闲达到间隔后，工作线程释放队列锁并调用 [`mysql_ping`](https://dev.mysql.com/doc/c-api/26.10/en/mysql-ping.html)。新任务和停服信号均可唤醒等待线程。业务请求执行前不额外探活。心跳不占队列容量，无需主线程调用 `Poll`。探活失败立即重连一次，仍失败则等下个空闲周期或下一笔业务请求。
+* 连接成功日志包含 `protocol=quote`。构建要求 MySQL 头文件和客户端库提供 `mysql_real_escape_string_quote`，CMake 会检查该接口。连接测试通过 `SHOW SESSION STATUS` 验证 `Com_stmt_prepare`、`Com_stmt_execute`、`Com_stmt_close` 均为 0。
+
+### 4.6 Lua 底层读写接口
+
+以下接口用于直接操作 `d_user`。在线玩家统一经第 4.7 节的 `gamesvr.player` 模块修改进度，以免其他写入绕过版本检查。
+
+```lua
+-- uid 来自已验证的会话
+local accepted, reason = cpp.db_load_user(uid, function(ok, user, errno)
+    if not ok then
+        cpp.log_error("角色读取失败，错误码 " .. errno)
+        return
+    end
+    if not user then return end  -- 找不到该 UID
+    cpp.log_info(string.format("已读取角色 uid=%d level=%d", user.user_id, user.level))
+end)
+if not accepted then cpp.log_warn("角色读取未入队 " .. reason) end
+
+-- 独立写入示例。不要用它修改已经由 autosave 跟踪的玩家。
+local function save_exp(uid, exp)
+    return cpp.db_save_user(uid, {exp = exp}, function(ok, rows, errno)
+        if not ok then
+            cpp.log_error("角色保存失败，错误码 " .. errno)
+        elseif rows == 0 then
+            cpp.log_warn("角色保存未改变记录，请核对 UID 和经验值")
+        end
+    end)
+end
+```
+
+调用方需分别处理**提交结果**和**数据库结果**。
+
+| 阶段 | 返回值 | 处理方式 |
+| --- | --- | --- |
+| 提交被拒绝 | `false, reason` | 不会回调。可能为 `db_disabled`、`not_running`、`queue_full`、`invalid_argument` 或 `invalid_fields`。保存失败时保留最新快照，避免循环重试。Lua 参数类型错误可能抛出脚本错误 |
+| 提交成功 | `true` | 等待主线程回调。提交成功仅表示进入队列 |
+| 读取成功 | `true, user, 0` | 无匹配行时 `user == nil`。账号和角色名保留字符串，数值字段使用 Lua 整数 |
+| 保存成功 | `true, rows, 0` | 只更新本次传入的列，由 C++ 填充 `updated_at`。不创建角色。零行可能表示数据未变化或角色未匹配 |
+| 执行失败 | `false, nil, errno` | 错误码为 0 时也要检查 `ok`。写入执行期间断线返回 2013 时，先核对实际结果，避免重复执行资产变更 |
+
+`cpp.db_save_user` 与 `cpp.db_save_record` 共用按列更新逻辑，直接写入调用方指定的所有列。两者均不推断哪些值发生过变化。在线角色由 `player.update` 统一跟踪变更。
+
+### 4.7 玩家模块接入自动存盘
+
+> [玩家数据管理重设计草案](PLAYER_DATA_DESIGN.md)说明后续接口和迁移方案。以下内容描述当前实现。
+
+`scripts/gamesvr/player.lua` 提供会话绑定、进度变更、主动保存和下线处理。由业务层提供已确认的角色 UID。当前没有新增客户端登录协议，原有 Echo 会话不会自动关联玩家。
+
+```lua
+local player = require("gamesvr.player")
+local accepted, reason = player.load(conn_id, uid, function(ok, id_or_reason, errno)
+    if not ok then
+        cpp.log_warn(string.format("加载失败 %s errno=%d", id_or_reason, errno))
+        return
+    end
+    -- 示例代表业务校验通过后的进度变化。只传有变化的字段，值为变更后的整数。
+    local updated, why = player.update(id_or_reason, {exp = 120})
+    if not updated then cpp.log_warn(why) end
+end)
+if not accepted then cpp.log_warn("无法加载角色 " .. reason) end
+```
+
+* **会话绑定**由 `player.load` 异步完成。成功后从 `G.State.players[uid]` 读取状态，经 `player.update` 修改。重复加载、已在线或仍在下线存盘的角色返回 `player_busy`。连接提前断开时忽略旧读取回包。
+* **进度变更**通过 `player.update` 委托给 `common.autosave`。角色加载时已跟踪 `d_user`，可写字段为 `level`、`exp`、`gold`。账号、角色名、时间戳和记录键不参与进度覆盖。
+* **主动保存**调用 `player.flush(uid)`，遍历该玩家名下所有表的脏记录。各行独立入队，若部分未能入队，返回第一个拒绝原因。已入队的记录继续执行。
+* **下线处理**由 `OnClose` 调用 `player.logout`，关闭该玩家的记录组并尽快保存。若旧版本仍在写入，等回包后再补交最新版本。名下各表全部确认后才释放玩家，期间禁止重复上线。
+
+当前快照版本只在进程内生效。强制终止进程可能丢失尚未提交的变更。充值和跨服交易仍需第 6 章的独立流水和幂等处理。
+
+### 4.8 动态表通用自动存盘
+
+`scripts/common/autosave.lua` 对已经加载的动态业务记录提供统一的延时更新。玩家、区服和其他业务对象都可以使用。可保存的列在 DDL 中标注，由构建过程生成注册代码。游戏进程启动时无需扫描数据库。
+
+| 数据 | 落库方式 |
+| --- | --- |
+| 已有记录中允许延时覆盖的普通状态 | 通过 `SnapshotTable` 登记，按字段标脏，同一行只写变化的列和可选时间戳 |
+| `d_user` 的等级、经验、金币 | 列尾有 `-- @save` 标记。记录键为 `{user_id = uid}`，分片键为 `user_id`。区服信息不参与进度快照 |
+| `d_id_alloc` | 发号前原子预留并确认上限。禁止登记为延时快照表，防止重启后重发 |
+| 创角、新增、删除、扣款、交易与审计流水 | 由业务执行专用写入，按业务要求检查唯一性、事务或幂等。自动存盘不补建已缺失的记录 |
+| `s_*` 静态配置 | 不参与自动存盘 |
+
+#### 1. 从 DDL 自动生成行结构
+
+CMake 调用 [generate_tables.py](../tools/generate_tables.py) 读取项目的建表语句，输出 `build/generated/db/tables.gen.h`。修改 DDL 或生成器后执行 `cmake --build build --parallel 4` 即会重新生成。构建无需连接 MySQL。不要手改生成文件。
+
+以下示例来自 [复合主键测试表](../tests/autosave_fixture.sql)，只编入测试程序。正式动态表写入 `sql/init.sql`。使用小写表名和列名，每行定义一列，主键单独用一行 `PRIMARY KEY (...)` 声明。当前支持非空有符号 `INT`、`BIGINT` 和 `VARCHAR(n)`。
+
+```sql
+CREATE TABLE d_test_state (
+    server_id INT NOT NULL,
+    entity_id BIGINT NOT NULL, -- @shard
+    slot VARCHAR(16) NOT NULL,
+    score BIGINT NOT NULL, -- @save
+    label VARCHAR(32) NOT NULL, -- @save
+    PRIMARY KEY (server_id, entity_id, slot)
+) ENGINE=InnoDB;
+```
+
+* 列尾的 `-- @save` 允许延时写入。未标记的列仍在完整行中，但不能通过普通存盘更新。包含可写列的动态表自动接入 [TableStore<Row>](../src/db/table_store.h) 和 Lua 快照注册。没有可写列的表只生成行结构。发号表保留专用并发控制。
+* 默认按主键第一列分片。需要其他分片键时，在对应整数主键列尾标注 `-- @shard`。这两个注释只供构建工具读取，无需给数据库新增列。
+* 按第 4.2 节的更新规范，`SnapshotTable::keys` 只登记表的完整主键。例如 `d_test_state` 在不同区服可以有相同的实体和槽位，必须传齐 `server_id`、`entity_id` 和 `slot`。分片键选记录键中的非负整数列。同一玩家的多张表使用相同的玩家 ID 分片。
+* 例如 `d_user` 生成 `game::db::generated::DUser`。[UserStore](../src/db/user_store.h) 是 `TableStore<generated::DUser>` 的别名。创建、完整读取、解码和按列保存共用同一个行类型。快照查询只返回键和可写列。C++ 示例见 [玩家数据设计第 4 节](PLAYER_DATA_DESIGN.md)。
+* `cpp.snapshot_tables()` 提供表信息。`cpp.db_save_record(name, key, values, callback)` 要求完整的键和非空的可写列子集。未知表返回 `unknown_table`，键不完整或多传键返回 `invalid_key`，空值表、未登记字段或值类型错误返回 `invalid_fields`。整数保持 64 位精度，`VARCHAR` 按登记的字符数限制。
+* C++ 按 DDL 顺序合并脏列，生成一条 `UPDATE`，依次绑定列值、可选的 `updated_at` 秒级时间戳和完整主键。表中存在 `updated_at` 时自动维护它。无需枚举所有字段组合。
+
+例如，当前只有经验和金币改变时，`d_user` 存盘生成以下模板。等级不在 `SET` 中。
+
+```sql
+UPDATE `d_user` SET `exp` = ?, `gold` = ?, `updated_at` = ?
+WHERE `user_id` = ?
+```
+
+#### 2. 在 Lua 跟踪记录
+
+可以将已加载的行交给 `autosave.track`，也可以先用 `cpp.db_load_record` 读取。例子中的 `p` 是已经完成鉴权的玩家。相同的对象引用会把多张表、多条记录归在一起。
+
+```lua
+local autosave = require("common.autosave")
+local key = {server_id = p.server_id, entity_id = p.user_id, slot = "daily"}
+local accepted, reason = cpp.db_load_record("d_test_state", key, function(ok, row, errno)
+    if G.State.players[p.user_id] ~= p or not p.conn_id then return end
+    if not ok then cpp.log_error("读取失败 errno=" .. errno) return end
+    if not row then return end
+    local record, why = autosave.track("d_test_state", row, p)
+    if not record then cpp.log_warn(why) return end
+    p.daily = record
+    -- 业务校验通过后提交变更后的值。未变化的字段可以省略。
+    local updated, err = autosave.update(record, {score = row.score + 1})
+    if not updated then cpp.log_warn(err) end
+end)
+if not accepted then cpp.log_warn(reason) end
+```
+
+* `track(name, row, owner)` 返回记录句柄。使用从数据库读取的完整键和可写字段。重复跟踪相同表和键会返回 `record_busy`。省略 `owner` 时使用 `row` 自身，适合独立的区服记录。异步加载回调中应再次检查对象是否仍然有效。
+* 通过 `record.row` 读取数据，通过 `autosave.update(record, changes)` 修改。传入最终值，先校验所有字段，全部合法才修改。直接给行字段赋值会绕过脏标记。禁止同时从其他接口写入同一行的受管列。
+* `autosave.flush(record)` 提前提交单条快照，`autosave.flush_owner(owner)` 提交对象名下所有脏记录。`clean` 表示无需写入，`in_flight` 表示已有快照在处理。返回成功只表示入队，各行独立确认，跨表操作没有事务保证。
+* `autosave.release(owner, done)` 冻结该对象的变更，立即尝试保存并在全部确认后调用可选的 `done`。没有脏记录时可能同步完成。独立记录用 `autosave.release(row)` 释放，玩家下线由 `player.logout` 统一处理。
+
+#### 3. 确认、重试与停服
+
+* 一次有效变更将记录版本递增一次，只给实际变化的列记下这个版本。相同值不加版本。字段在首次入队前改回原值，撤销该字段的脏标记。最后一个脏字段撤销后取消定时器。
+* 每条记录最多有一份正在保存的快照。入队后即使改回原值也保留变更。成功回包只检查本次提交的字段，期间未再修改或当前值已等于确认值的列可以清除。其余列继续标脏。比如经验从 10 改为 20 并入队，随后又改回 10，确认 20 后还要再保存 10。热更同版本模块时状态保留在 `G.State.autosave`。
+* 更新零行或执行中断线返回 2013 时，按完整键读回，只核对键和本次提交的列。其他列的变化不影响确认。读取失败会继续优先核对。记录缺失、内容不符、队列满及执行失败均保留脏标记，正常运行时按 2、4、8、16、30 秒退避，之后每 30 秒重试。
+* 停服依次执行 `OnShutdown`、`TcpServer::Stop`、多轮 `OnFlushRecords` 与 `DBProxy::Poll`、`DBProxy::Stop`，最后关闭 Lua 和日志。所有对象共用脏记录集合，包含未绑定玩家的区服数据。队列满时分批补交，不消耗失败次数。停服期间每条记录连续失败 3 次后停止重试，其他记录继续保存。未确认记录数写入 `Record snapshots unconfirmed`，进程以状态码 1 退出。
+
+---
+
+## 5. 全局唯一 ID 生成方案（InnoDB 友好 + 合服无冲突）
+
+当前实现位于 `src/idgen/id_allocator.{h,cpp}`。发号器按区服分段，在 MySQL 持久化已分配上限，通过 DBProxy 异步申请号段。
+
+### 5.1 64 位 BIGINT 编码规范
+
+采用有符号 64 位十进制编码 `ID = server_id * 10^12 + local_seq`。区服 ID 范围为 1 至 9,000,000，序号范围为 1 至 999,999,999,999。1001 区第 520 个角色的 ID 为 `1001000000000520`。C++、Lua 和数据库全程使用整数。
+
+**唯一性以业务类型为范围**。同一 `biz_type` 跨区服、跨进程分配不重复，各进程只使用自己成功预留的号段。不同业务类型独立计数，可能有相同数字。需要共用唯一性范围的业务应使用相同的 `biz_type`。多进程实际发出的 ID 没有全局时间顺序。
+
+### 5.2 号段预分配与防重启撞号机制
+
+在 MySQL `game_svr_db` 中建立极简发号表 `d_id_alloc`：
+
+```sql
+CREATE TABLE d_id_alloc (
+    server_id   INT         NOT NULL,
+    biz_type    VARCHAR(32) NOT NULL COMMENT 'user / item / mail / guild / tx',
+    max_seq     BIGINT      NOT NULL DEFAULT 0,
+    step        INT         NOT NULL DEFAULT 0,
+    updated_at  BIGINT      NOT NULL DEFAULT 0,
+    PRIMARY KEY (server_id, biz_type)
+) ENGINE=InnoDB;
+```
+
+1. 首次申请读取 `max_seq` 和 `step`。新号段由发号器显式写入 `kDefaultStep`，当前为 10000。已有号段的步长必须为正数。按主键、旧上限和步长执行条件更新，只有确认修改一行后才能启用号段。并发插入冲突或上限变化时，重新读取并尝试分配，最多额外尝试 3 次。连接使用 [MySQL 自动提交](https://dev.mysql.com/doc/refman/8.4/en/innodb-autocommit-commit-rollback.html)。
+2. 当前号段消耗到 80% 时异步申请备用段。若达到阈值时已发完最后一号，则下次用号时再申请。每个键同时最多一个申请。当前号段用完后自动切换到备用段，仍在申请时返回 `pending`。最后一段按剩余容量缩短，用尽后返回 `exhausted`。
+3. 进程重启直接申请新段，未使用的旧号和写入结果未知的号段都不再使用。允许产生空号。禁止手工回退已分配上限，恢复数据库或迁移区服时须保留历史最高预留值。
+4. 如果某区服已有对应号段的角色，却缺少 `user` 发号记录，自动初始化会返回 `seed_required`。先从可信迁移记录恢复上限，再恢复发号。
+
+### 5.3 Lua 发号和创角
+
+业务类型由代码指定，允许 1 至 32 个小写英文字母、数字或下划线。可在加载配置时调用 `cpp.prepare_ids(sid, "user")` 预热，已有可用号段时返回 `true`，否则返回 `false, reason`。按需发号使用 `local id, reason = cpp.next_id(sid, "mail")`，未成功时 `id` 为 `nil`。遇到 `pending` 时在后续帧重试，申请失败后发号器会等待 1 秒再接受新的申请。主线程不能循环等待。
+
+```lua
+-- account 取自已验证的账号。创角接口内部申请 user ID，无需调用 next_id。
+local player = require("gamesvr.player")
+local accepted, reason = player.create(sid, account, name, function(ok, uid, errno)
+    if ok then
+        cpp.log_info(string.format("创角完成 uid=%d", uid))
+    else
+        cpp.log_warn("创角未确认 errno=" .. errno)
+    end
+end)
+if not accepted then cpp.log_warn("创角未入队 " .. reason) end
+```
+
+`player.create` 设置等级、创建时间和更新时间，调用 `cpp.db_insert_user(row, callback)`。C++ 校验字段并分配 UID，拒绝由 Lua 指定主键。项目的 `scripts/main.lua` 保留 `cpp.db_create_user(sid, account, name, callback)` 兼容入口，统一转给 `player.create`。
+
+提交失败不会回调。已提交时等待插入结果，成功后可以通过 `player.load` 绑定当前有效会话。相同区服下账号重复时由唯一索引拒绝，错误码为 1062。执行中断线时需先按区服和账号核对结果。
+
+---
+
+## 6. Svr 与 World 跨服通信及资产一致性规范（规避痛点 2）
+
+### 6.1 资产跨服消耗：单一权威 + 交易锁（防连点刷漏洞）
+
+当玩家在 World（跨服玩法）中点击消耗位于 Svr（本服）的道具或货币时，严禁直接信任缓存扣款，必须走 **“加锁 → 远程权威扣除 → 确认生效 → 解锁”** 流程：
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant W as 子 World (玩法服)
+    participant S as GameSvr (资产权威)
+
+    C->>W: 点击消耗道具 (ReqCostAndAction)
+    Note over W: 1. 检查玩家 in_flight 锁<br/>若已锁定直接拒绝连点!
+    W->>W: 2. 锁定玩家该操作 (带超时兜底)
+    W->>S: 3. RPC: CostItem(tx_id, player_id, item_id, num)
+    Note over S: 4. 幂等校验 tx_id<br/>校验背包余额并真实扣除<br/>标记背包脏数据 & 记流水
+    S-->>W: 5. RPC 回包: {ok: true, new_count: N}
+    Note over W: 6. 唤醒挂起的 Lua 协程<br/>执行玩法效果 & 同步最新缓存数量<br/>释放 in_flight 锁
+    W-->>C: 7. 返回成功结果
+```
+
+* **异常处理（网络超时/对端崩溃）**：
+  * 每次请求携带全局唯一 `tx_id`（由 5.1 发号器生成）。
+  * 若 RPC 超时，World 不执行玩法效果并记录异常告警，同时可发补偿查询 `QueryTx(tx_id)` 或由 Svr 侧通过定时对账脚本退款/补发，绝不允许盲目重试扣两次或未扣款就给效果。
+
+### 6.2 跨服发奖：幂等去重 + 离线邮件兜底
+
+当 World 产生掉落或结算奖励需要发回 Svr 时：
+1. World 生成全局唯一 `reward_id`，发送 `GrantReward(reward_id, player_id, items, reason)` 给目标 `server_id` 对应的 Svr。
+2. Svr 收到后首先校验 `reward_id` 是否已处理过（内存 LRU + DB 流水去重），防止网络重传导致双倍发奖。
+3. **玩家在线**：直接进背包并通知客户端飘字，回复 `ACK`。
+4. **玩家已下线或背包已满**：自动转为一封带附件的**系统离线邮件**写入邮件模块并落盘，回复 `ACK`；玩家下次上线即可在邮箱领取，彻底避免跨服掉奖。
+
+### 6.3 高频消耗玩法的“资产托管（租约）”模式
+
+针对需要每秒多次高频消耗（如大逃杀喝药、跨服大世界行军加速）的子 World：
+* 玩家进入玩法前，向 Svr 发起一次 `LockAndTransfer(items)`，将定量道具从 Svr 背包划出并暂存到 World；
+* 玩法进行期间，**World 成为该批临时道具的权威**，所有连点消耗在 World 本地单线程瞬间完成，零跨服通信；
+* 玩法结束或异常退出时，World 将剩余数量通过带唯一 `settle_id` 的结算包退还给 Svr（若 World 崩溃，重启后读取托管日志兜底退还）。
+
+---
+
+## 7. 合服友好与鬼服降本设计（规避痛点 3）
+
+### 7.1 鬼服降本：支持多逻辑服混布
+
+* **架构层面解耦物理进程与逻辑区服**：代码里禁止使用全局单例硬编码 `g_server_id`，所有玩家、公会、排行榜、发号器上下文均显式携带 `server_id`。
+* **部署策略**：
+  * **新服/爆服**：1 个 `server_id` 独占 1 个 GameSvr 进程与独立硬件资源。
+  * **老服/鬼服**：运维可将 10~20 个低活跃区服的进程容器混部到同一台宿主机（甚至同一 GameSvr 进程内同时挂载多个 `server_id` 的逻辑上下文），共享同一高配 MySQL 实例，硬件成本直接下降 70%~90%。
+
+### 7.2 从第一天贯彻的“合服友好四条铁律”
+
+1. **ID 全局唯一**：所有主键强制使用第 5 章的区服分段号段生成，合服时直接导入数据零主键冲突。
+2. **名称允许冲突处理**：角色名、公会名等全局唯一字段，程序提前支持改名逻辑；合服工具遇到重名时自动追加区服后缀（如 `张三.S1002`）并自动发放免费改名卡。
+3. **数据按玩家强归属**：除极少数全服表（公会、榜单）外，95% 业务数据按 `player_id` 独立存储，合服时只需简单迁移合并。
+4. **僵尸号清理机制**：明确定义死号规则（如连续 30 天未登录、0 充值、等级低于阈值），合服前自动归档清理，防止冷数据无限膨胀拖垮合服后数据库。
+
+---
+
+## 8. 工程目录结构与技术栈选型
+
+### 8.1 实际技术栈（兼顾 macOS 本地开发与 Linux 线上部署）
+
+* **语言**：C++20（Apple Clang 21 / GCC）+ Lua 5.4.7（内置于 `third_party/lua` 静态编译 `liblua54.a`）
+* **构建与调试**：CMake 4.5 + Python 3.9 及以上（生成表结构，仅使用标准库）+ VS Code（`clangd` + `sumneko.lua` + `CodeLLDB`，支持一键 Debug 编译与断点调试）
+* **核心组件**：
+  * 日志系统：自研零三方依赖双通道 `Logger`（按天滚动运行日志 + 结构化玩家数据审计日志 `audit_YYYY-MM-DD.log`，支持线程安全与 `WARN` 以上即时落盘）
+  * 网络抽象：自研轻量单线程 `kqueue`（macOS）/ `epoll`（Linux）TCP 网络层
+  * C++ ↔ Lua 绑定：手写轻量 C API 绑定（零模板编译膨胀）
+  * 数据库：MySQL `26.10.0` + `libmysqlclient`（封装进 DBProxy 异步保序线程池）
+  * 协议序列化：Protobuf 3（已随环境安装，后续接入）
+
+### 8.2 项目目录规划（随进度同步）
+
+```text
+cpp-lua-game-server/
+├── CMakeLists.txt               # [已实现] C++20 构建、内置 lua54 静态库、MySQL 探测
+├── .vscode/                     # [已实现] settings / tasks / launch 一键编译调试配置
+├── third_party/
+│   └── lua/                     # [已引入] 官方 Lua 5.4.7 源码
+├── docs/
+│   └── SERVER_DESIGN.md         # 本架构设计与开发进度文档
+├── tools/generate_tables.py    # 由 DDL 生成 C++ 行类型与注册代码
+├── sql/
+│   ├── migrations/              # 已有库的结构迁移
+│   └── init.sql                 # [已实现] game_svr_db (d_id_alloc, d_user) + game_cfg_db
+├── src/                         # C++20 底层核心框架
+│   ├── core/                    # [已实现] time_util、logger、timer、app 单线程主循环
+│   ├── net/                     # [已实现] 跨平台 TCP 网络层 (Linux epoll / macOS kqueue)
+│   ├── script/                  # [已实现] lua_engine、lua_db 发号、创角和玩家读写接口
+│   ├── idgen/                   # [已实现] id_allocator 持久化号段与异步预取
+│   ├── db/                      # [已实现] mysql_conn、db_proxy、snapshot_table、table_store、user_store
+│   └── main.cpp                 # [已实现] 启动入口
+├── scripts/                     # [已实现] Lua 5.4 业务代码 (全部支持热更新)
+│   ├── main.lua                 # 业务总入口、全局状态表 G.State、G.reload 热更器
+│   ├── common/autosave.lua      # 动态表记录跟踪、错峰存盘、读回确认与停服处理
+│   └── gamesvr/
+│       ├── handler.lua          # 消息处理器示例
+│       └── player.lua           # 玩家加载、进度更新与下线释放
+├── tests/
+│   ├── test_generate_tables.py  # DDL 格式、列默认值与可写字段测试
+│   ├── test_hot_reload.py       # 热更新端到端测试
+│   ├── test_mysql_conn.cpp      # MySQL 连接封装测试
+│   ├── test_db_proxy.cpp        # 队列、连接隔离、读写顺序、停服测试
+│   ├── test_db_proxy.lua        # Lua 回调、快照和拒绝处理测试
+│   ├── test_persistence.cpp     # 号段竞争、重启、自动存盘和停服集成测试
+│   ├── test_player.lua          # 创角、加载、修改、保存期间再次修改及下线测试
+│   ├── autosave_fixture.sql     # 独立测试库的复合主键测试表
+│   └── test_autosave.lua        # 多表、多行、跨区服和独立业务对象存盘测试
+└── logs/                        # [运行生成] 按天切分运行日志与审计日志
+```
+
+---
+
+## 9. 分阶段实施路线图（Milestones）
+
+* **Milestone 1：C++ 极简高性能底座 + Lua 虚拟机跑通**
+  * [x] Step 1：环境搭建（Homebrew / CMake / MySQL / Navicat / VS Code）、建表脚本 `sql/init.sql`、`CMakeLists.txt` 编通 Lua 5.4.7 静态库
+  * [x] Step 2：C++ 单线程主循环底座（`time_util`、`logger` 双通道完备日志、`timer` 最小堆定时器、`app` 主循环与优雅停服）
+  * [x] Step 3：最小跨平台 TCP 网络层（macOS `kqueue` / Linux `epoll`，4 字节长度前缀拆包/粘包）
+  * [x] Step 4：接入 Lua 5.4 虚拟机 + 数据与逻辑分离的不停机模块热更新（`reload`）
+* **Milestone 2：Lua 协程框架 + DBProxy 保序落盘 + 分段发号器**
+  * [x] MySQL 连接封装 `src/db/mysql_conn`（编译期 SQL 模板、客户端 Quote 转义、文本协议、防注入、空闲保活、断线重连、慢 SQL / 错误日志）
+  * [x] 实现 `d_id_alloc` 持久化号段发号器（区服分段 + 异步预取）
+  * [x] 进程内 DBProxy 按业务键分片，异步保序读写，主线程回调，停服排空
+  * [x] DDL 自动生成 C++ 行结构、参数化 SQL 模板、类型绑定和快照注册，业务代码设置初值
+  * [x] C++ `UserStore` 和 Lua 接口读取已有 `d_user`，更新等级、经验、金币快照
+  * [x] 服务端按区服创角，异步加载角色并绑定已有会话
+  * [x] 动态表通用自动存盘，支持复合键、字段级脏标记、按行合并更新、按对象下线补存和停服分批确认。玩家进度已接入
+  * [ ] 接入 Lua 协程调度、客户端登录协议和账号鉴权，串联创角与角色归属校验
+* **Milestone 3：多进程组网（Gateway + GameSvr + 子 World）与协程化 RPC**
+  * [ ] 实现 Gateway 路由转发（支持多 `server_id` 混布）
+  * [ ] 实现 `GameSvr ↔ World` 内部 RPC 及 Lua 协程化 `rpc.call_svr / rpc.call_world`
+* **Milestone 4：核心一致性闭环实战（避开痛点 2）**
+  * [ ] 在 Lua 中落地跨服玩法 Demo：`in_flight` 防连点锁 → Svr 权威扣道具（`tx_id` 幂等）→ World 掉落发奖回 Svr（`reward_id` 幂等 + 离线邮件兜底）
+* **Milestone 5：压测、监控与工程完善**
+  * [ ] 机器人压测、异常强杀容灾演练与合服脚本验证
+
+---
+
+## 10. 开发进度与变更日志（Dev Log）
+
+### 2026-12-12 | Milestone 1 - Step 1 & Step 2 完成
+
+1. **数据库与规范定型**（`sql/init.sql`）
+   * 确立分库前缀规范：动态业务库 `game_svr_db` 表统一 `d_` 开头；静态配置库 `game_cfg_db` 表统一 `s_` 开头。
+   * 确立字段类型白名单：严格只允许 `INT`、`BIGINT`、`VARCHAR`，所有时间统一存 `BIGINT` UTC Unix 时间戳。
+   * 确立多区域时间规范：按地区分机房独立部署（国服/韩服不混服），数据库存 Unix 时间戳，业务逻辑直接使用部署机房系统时区（`localtime_r`）。
+   * 首批落地 2 张核心表：`d_id_alloc`（区服分段发号表）、`d_user`（精简玩家表，去掉预留大字段，单服单角色约束 `uk_server_account`，普通索引 `idx_server_name` 兼顾合服）。
+2. **本地开发环境与构建打通**
+   * 安装并验证 `CMake 4.5.1`、`MySQL 26.10.0`、`Protobuf 36.2`、`Navicat Premium Lite`、`VS Code`（含 `clangd`、`sumneko.lua`、`CodeLLDB`）。
+   * 内置官方 `Lua 5.4.7` 源码至 `third_party/lua`，通过 `CMakeLists.txt` 编译为静态库 `liblua54.a`。
+   * 配置 `.vscode/{settings,tasks,launch}.json`，支持 VS Code 一键 Debug 编译与断点调试。
+3. **C++ 单线程主循环底座落地**（`src/core/`，0 警告编译通过）
+   * `time_util.{h,cpp}`：Unix UTC 秒/毫秒时间戳、单调时钟 `SteadyMs()`、线程安全 `localtime_r` 完整日历接口（`DateTime`、`GetWeekday` 周一=1~周日=7、`GetDayOfMonth`、`GetDateInt`、`MakeTimestamp`、`GetDayStartSec`、`GetWeekStartSec`、`GetMonthStartSec`、`IsSameDay`/`IsSameWeek`/`IsSameMonth`）。
+   * `logger.{h,cpp}`：双通道按天滚动日志（`gamesvr_YYYY-MM-DD.log` 带毫秒与 `[文件:行号]`，`WARN+` 即时落盘；`audit_YYYY-MM-DD.log` 固定 `svr= | uid= | action= | ...` 格式即时落盘，便于快速检索玩家数据变动）。
+   * `timer.{h,cpp}`：双模单线程定时器——支持相对间隔（`AddOnce` / `AddRepeat`）与自然时钟整点回调（`OnSecond` / `OnMinute` / `OnHour` / `OnDay` / `OnWeek`，均支持 `Cancel` 与跨时/跨天/跨周自动日志）。
+   * `app.{h,cpp}` & `main.cpp`：单线程主循环、慢帧告警监控、`SIGINT`/`SIGTERM` 捕获与 `ShutdownHook` 优雅停服，实测退出码 `0`。
+
+### 2026-12-12 | Milestone 1 - Step 3 完成（跨平台 TCP 网络层）
+
+1. **跨平台单线程网络引擎**（`src/net/tcp_server.{h,cpp}`，0 警告编译）
+   * 条件编译自动切换平台后端：Linux 走 `epoll`，macOS 走 `kqueue`，上层业务回调零平台差异。
+   * 接入 `App::SetWaitHook` 接管主循环空闲休眠：无网络包时低 CPU 占用，收到包 0ms 立即唤醒主循环处理。
+   * 客户端连接默认启用 `O_NONBLOCK` 与 `TCP_NODELAY`（禁 Nagle 降延迟）。
+2. **协议帧与防攻击保护**
+   * 二进制帧格式：`[4字节大端 uint32: body_len = 2 + payload.size()] + [2字节大端 uint16: msg_id] + [payload]`。
+   * 单包体上限 `1MB`（超限或小于 `2B` 立即打 `WARN` 日志并踢下线）；单连接发送缓冲上限 `4MB`（防慢客户端撑爆内存）。
+   * 全生命周期详细日志：接入 `peer` IP/端口、`conn_id`、非法包长度、断开原因与剩余在线连接数。
+3. **集成测试验收通过**
+   * 单包收发、3 合 1 粘包拆分、1 拆 3 半包拼接、恶意超大包（`251MB`）毫秒级踢断且不波及其他正常连接、优雅停服退出码 `0` 全部通过。
+
+### 2026-12-12 | Milestone 1 - Step 4 完成（Lua 5.4 集成 + 不停机热更新）—— Milestone 1 全部完成
+
+1. **C++ 侧 `src/script/lua_engine.{h,cpp}`**
+   * 封装 Lua 5.4 VM，所有 C++ → Lua 调用统一走 `lua_pcall` + `debug.traceback`，脚本报错只打 `ERROR` 日志（含完整 Lua 调用栈），**绝不拖崩 C++ 进程**。
+   * 向 Lua 导出全局 `cpp` 模块：
+     * 日志：`cpp.log_debug/info/warn/error(msg)`（自动带 Lua `[文件:行号]`）、`cpp.log_audit(server_id, user_id, action, detail)`
+     * 网络：`cpp.send(conn_id, msg_id, payload)`、`cpp.close(conn_id, reason)`
+     * 时间：`cpp.now_sec()`、`cpp.now_ms()`、`cpp.get_datetime([ts])`、`cpp.get_date_int([ts])`、`cpp.is_same_day(t1,t2[,offset])`、`cpp.is_same_week(t1,t2[,offset])`
+     * 定时器：`cpp.add_timer_once(ms, fn)`、`cpp.add_timer_repeat(ms, fn)`、`cpp.cancel_timer(id)`（Registry 引用自动释放防泄漏）
+   * C++ 回调 Lua 的全局入口：`OnConnect / OnMessage / OnClose / OnMinute / OnHour / OnDay / OnWeek / OnReload / OnShutdown`。
+2. **Lua 侧（数据与逻辑分离规范）**
+   * `scripts/main.lua`：全局持久状态表 `G.State`（热更时保留）；`G.reload(mod_name)` 先编译再执行，成功后**原地更新旧模块表**（所有 `require` 缓存引用即时生效），语法/运行错误自动放弃并保留旧逻辑。
+   * `scripts/gamesvr/handler.lua`：纯逻辑模块示例（`msg_id=1001` Echo，`msg_id=9999` GM 热更指令并写审计日志）。
+   * **规范**：业务模块禁止在文件级 `local` 变量中保存状态，所有状态必须放在 `G.State` 下。
+3. **端到端测试 `tests/test_hot_reload.py` 全部通过**
+   * v1 逻辑 → 不停服不断线修改脚本 → 热更成功 → 同连接立即生效 v2，且内存 `msg_count` 连续不丢；
+   * 注入语法错误热更 → 返回 `reload_fail:syntax_error`，服务不崩且 v2 逻辑继续正常工作。
+
+### 2026-12-12 | Milestone 2 - MySQL 连接封装完成
+
+1. **`src/db/mysql_conn.{h,cpp}`**（基于 `libmysqlclient`，0 警告编译）
+   * 写入使用 `Execute(sql, params)`，返回影响行数，失败返回 -1。读取使用 `Query(sql, params, result)`，返回是否成功。两者都只接受 `SqlTemplate` 或字符串字面量，已移除原始 SQL 执行入口。
+   * 查询结果统一以字符串返回（配合字段白名单 `INT / BIGINT / VARCHAR`），支持 `ColumnIndex("name")` 按列名取值。
+   * 支持连接、读写超时与 `utf8mb4`。当前用 C++ 局部静态对象管理客户端库生命周期。
+   * 每个 DBProxy 工作线程独占一条连接。
+2. **断线重连策略（防重复写入）**
+   * `Query`（幂等）：断线后自动重连并重试一次。
+   * 重连后使用新连接重新转义原始参数。写操作执行中遇到 `2013` 时，执行结果未知，**只重连不重试**，保留原始错误码并返回 -1，由上层按业务流水对账。
+3. **日志**
+   * 连接成功/失败（地址、库名、用户、服务端版本、线程 ID、耗时，**不记密码**）。
+   * SQL 日志记录模板（最多 512 字节）、耗时及行数，达到 `slow_sql_ms`（默认 100ms）时打 `WARN`。失败记录阶段与错误码，日志省略参数值和可能回显参数的数据库错误详情。
+4. **构建调整**：底座代码打成静态库 `game_base`，`game_server` 与测试程序共用；未找到 `libmysqlclient` 时 CMake 直接报错并提示安装命令。
+5. **测试 `tests/test_mysql_conn.cpp` 全部通过**（`./build/test_mysql_conn`）
+   * 验证跨区同名账号查询、按 UID 更新只影响指定角色、同服重复账号返回 `1062`，以及低权限账号建表被拒绝。
+   * 验证特殊字符、内嵌 NUL、长字符串和有符号 BIGINT 原样读回，覆盖 `NO_BACKSLASH_ESCAPES` 模式、参数数量错误和多语句拒绝。
+   * 通过另一条测试连接断开当前连接，确认查询重连后重新转义参数，未提交的测试数据自动回滚。可用 `MYSQL_UNIX_PORT` 指定独立测试实例的套接字。
+
+### 2026-12-12 | Milestone 2 - DBProxy 异步队列与玩家快照读写
+
+* `src/db/db_proxy.{h,cpp}` 实现按玩家分片的读写队列、连接隔离、容量保护和主线程回调。主程序在 `App::SetTickHook` 派发结果，在关闭 Lua 前排空队列。
+* `src/db/user_store.h` 与 `src/script/lua_db.cpp` 提供按玩家 ID 读取已有角色、保存进度快照的接口。现有 Echo 和 GM 消息没有新增数据库访问权限。
+* 队列配置和底层快照接口见第 4.5、4.6 节。在线角色通过第 4.7 节的玩家模块管理进度。
+
+**回归测试**使用执行过 `sql/init.sql` 的独立开发库。以下两个程序使用脚本中的开发账号，默认连接本机测试库。使用套接字时先设置 `MYSQL_UNIX_PORT`。测试会主动触发权限拒绝、重复主键、断线、队列满和回调异常，预期日志包含 WARN 和 ERROR，请同时检查退出码与最终的 PASSED 标记。
+
+```sh
+./build/test_mysql_conn
+./build/test_db_proxy
+```
+
+本次在 macOS、MySQL 26.10.0 的临时实例上验证通过。
+
+| 检查项 | 实测结果 |
+| --- | --- |
+| 分片独立性 | 用 MySQL 命名锁阻塞一个分片，另一分片先完成。相同玩家的两个请求使用同一连接，不同分片的连接 ID 不同 |
+| 顺序和错误 | 连续 10 轮写后读均命中对应快照。重复主键返回 1062，后续任务继续执行 |
+| 回调和容量 | 两个任务占满分片后，新请求立即被拒绝。回调在主线程执行，可再次提交，单个回调异常未中断后续派发 |
+| Lua 与停服 | Lua 入队后修改原表不改变快照。进程级测试在 `SIGTERM` 后依次完成 8 次保存，独立连接读到最后一份快照，超过 2⁵³ 的整数精确保留 |
+| 兼容性 | 数据库启用及关闭时均通过热更新测试。DBProxy 集成测试分别通过 ThreadSanitizer 和 AddressSanitizer + UndefinedBehaviorSanitizer 检查 |
+
+### 2026-12-12 | Milestone 2 - 号段发号与玩家进度自动存盘
+
+* `IdAllocator` 通过 DBProxy 申请并预取号段，`cpp.db_create_user` 使用参数化 SQL 模板写入角色。预热配置和接入方法见第 4.5 节、第 5 章。
+* `gamesvr.player` 负责加载角色并提交进度变更。快照确认已提取到第 4.8 节的共用模块。主程序停服时继续派发回调，分批提交超过队列容量的快照。
+
+**复现集成测试**时，使用已执行 `sql/init.sql` 的独立测试实例和脚本中的开发账号。默认连接本机，可用 `MYSQL_UNIX_PORT` 指定测试套接字。程序检查测试区服 `8765432` 的发号表和玩家表均为空，成功完成后删除本次测试记录。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel 4
+./build/test_persistence
+```
+
+| 验证方式 | 本次实测结果 |
+| --- | --- |
+| `test_persistence` 发号 | 两个独立发号器竞争同一业务的号段，共发出 200 个无重复 ID。验证了 80% 预取、重启跳过旧段、末段截断、耗尽、非法步长和老服发号记录缺失保护 |
+| `test_persistence` 玩家进度 | 推进测试时钟触发自动存盘，验证保存中再修改、模块热更新、队列满重试、下线补存和重新加载。真实写入后模拟 2013 回包丢失，读回核对后清除脏标记。超过 2⁵³ 的角色 ID 精确读回 |
+| 额外进程测试 | 启用和关闭数据库均通过热更新测试。队列容量为 1 时发送 `SIGTERM`，9 名玩家全部保存。另一次预先删除其中 1 名玩家的测试记录，其余 8 名仍保存成功，缺失记录核对 3 次后日志报告 1 名未确认，进程退出码为 1 |
+| 内存与线程检查 | `test_persistence` 分别通过 ThreadSanitizer 和 AddressSanitizer + UndefinedBehaviorSanitizer 检查 |
+
+### 2026-12-12 | Milestone 2 - 动态表通用自动存盘
+
+* C++ 通过 `SnapshotTable` 登记完整记录键、分片键和可写字段。Lua 通过 `common.autosave` 管理多表、多行、玩家和独立对象的保存。接入示例见第 4.8 节。
+* 这次同时修改了 C++ 绑定和 Lua 入口。部署时重新编译并配套更新脚本。正式库无需变更表结构，`d_id_alloc` 继续使用第 5 章的即时预留机制。
+* 多表回归在已执行 `sql/init.sql` 的独立测试库上运行。用有建表权限的测试账号执行 `tests/autosave_fixture.sql`，游戏账号权限保持不变。测试使用区服 `8765432`、`8765433` 与独立测试记录，结束后清理本次写入的行。
+
+```sh
+cmake --build build --parallel 4
+./build/test_persistence --multi-table
+```
+
+本次在独立 MySQL 实例上通过以下检查。
+
+| 检查项 | 实测结果 |
+| --- | --- |
+| 表和字段限制 | 未登记的表、发号表、静态配置表、缺失的键、多余字段、超出范围的整数和超长字符串被拒绝 |
+| 多表与多行 | 玩家基础表和附属表按记录保存，同一实体不同槽位、不同区服的相同槽位相互隔离。包含引号、中文、内嵌 NUL 的字符串和超过 2⁵³ 的整数原样读回 |
+| 版本与生命周期 | 热更新、保存中再次修改、更新零行读回均通过。附属表的两条记录全部确认后才允许玩家重新上线 |
+| 停服与回归 | 容量为 1 时，独立区服记录和玩家进度分批写入。原有连接、DBProxy、热更新、停服失败处理检查通过。多表测试通过 ThreadSanitizer 及 AddressSanitizer + UndefinedBehaviorSanitizer 检查 |
+
+### 2026-12-12 | Milestone 2 - 字段级脏标记和按列存盘
+
+* `common.autosave` 按字段记录变更，按行合并提交。所有登记表使用 `SnapshotPlan` 生成参数化 SQL 模板。部署时先正常停服并确认旧进程的存盘结果，再配套更新 C++ 程序和 Lua 脚本并重启。旧内存记录没有 `dirty_fields`，无法仅靠脚本热更升级。数据库无需迁移。
+* 独立 MySQL 实测中，另一连接将金币改为 900 后，玩家只保存经验，金币仍为 900。
+* `test_persistence --multi-table` 连续 10 轮通过，覆盖入队前撤销、保存期间再次修改、零行读回、失败重试和下线补存。另通过 100 列表描述的列顺序检查、连接与队列回归、停服检查、ThreadSanitizer 及 AddressSanitizer + UndefinedBehaviorSanitizer 检查。
+
+### 2026-12-12 | Milestone 2 - 玩家读写统一按 UID 定位
+
+* `UserStore::Load`、`UserStore::Save`、`cpp.db_load_user`、`cpp.db_save_user` 和 `player.load` 移除区服参数。调用方按第 4.6、4.7 节更新。通用记录接口操作 `d_user` 时只传 `{user_id = uid}`，多传键会返回 `invalid_key`。创角和发号接口不变。
+* 在独立 MySQL 实例中修改在线玩家的区服，原会话仍能保存，模拟丢失写入回包后按 UID 读回确认，重登返回数据库中的新区服。复合主键测试表仍按完整主键读写。
+* 表结构无需迁移。旧进程正常停服后，重新编译服务端并配套更新脚本，重启后使用新接口。
+
+### 2026-12-12 | Milestone 2 - DDL 生成与业务初值
+
+* 正式构建使用 `tools/generate_tables.py` 和 `TableStore<Row>`。旧的手写玩家 SQL、进度结构体和独立样例配置已移除。C++ 调用方式见 [玩家数据设计](PLAYER_DATA_DESIGN.md)。Lua 的 `player.load` 和 `player.update` 调用方式不变。
+* 新库使用 `sql/init.sql`。已有库用具备迁移权限的账号执行 [20261212_zero_defaults.sql](../sql/migrations/20261212_zero_defaults.sql)。迁移仅将 `level`、`step` 的列默认值改为 0，移除 `name` 的空字符串默认值。检查其他写入方会显式提供角色名和业务初值。构建不会修改数据库，重复执行 `CREATE TABLE IF NOT EXISTS` 也不会更新旧表。
+* 在单独的测试库和项目副本中，增加体力、字符串和只读字段后，只修改 DDL 及 Lua 业务初值即可完成创角、加载和按列存盘。旧库迁移后原有等级、名称和号段配置保持不变。
+* 运行 `python3 tests/test_generate_tables.py` 检查生成规则。数据库回归仍使用上述三个 C++ 测试程序。更新服务时配套部署重新编译的服务端和 Lua 脚本。
+
+### 2026-12-12 | Milestone 2 - 预处理缓存试验与连接保活（历史记录）
+
+* 初版曾使用每连接 64 条预处理语句，后续测试了 3,072 条上限和分段 LRU。相同模板反复执行可以节省重新准备语句的时间，缓存规模受全库预处理语句上限约束。当前版本已移除该缓存。
+* 旧版单模板测试在 1 万行 `d_user` 中随机按 UID 加载 11 列。两条连接分别关闭和开启缓存，各预热 1,000 次后交替计时 30,000 次。含预热的预处理次数由 31,000 次降到 1 次，计时阶段平均耗时由 61.6 微秒降到 35.1 微秒。
+* 旧版多表测试按固定顺序轮换 3,000 种模板。缓存容量为 64 或 2,048 时，4 轮共 12,000 次操作均需重新准备。容量为 3,072 时只在首轮准备。分段 LRU 在两轮读取 500 张表后，插入 4,000 个各执行一次的更新模板，随后再次读取这 500 张表仍能全部命中。
+* [队列测试](../tests/test_db_proxy.cpp) 把会话空闲超时设为 3 秒，空闲 4 秒后检查连接 ID 和会话设置均未改变。Quote 版本继续使用相同的空闲保活机制。
+
+### 2026-12-12 | Milestone 2 - MySQL 客户端 Quote
+
+* `MysqlConn` 全部读写改用客户端转义和 MySQL 文本协议，现行规范见第 4.4 和 4.5 节。原有 SQL 模板、DBProxy 分片、Lua 调用、字段级存盘和 DDL 均保持不变。部署时正常停服，更新编译后的服务端并重启。原环境变量 `GAME_DB_STMT_CACHE_CAPACITY` 和 `GAME_DB_STMT_TOTAL_CONNECTIONS` 已停止读取，可从部署配置中移除。
+* [连接测试](../tests/test_mysql_conn.cpp) 覆盖默认模式与 `NO_BACKSLASH_ESCAPES,ANSI_QUOTES` 下的引号、反斜杠、中文、问号、控制字符、内嵌 NUL、空串、长字符串和有符号 BIGINT 边界。测试还检查模板拒绝、断线后重新转义和预处理协议计数。独立实例验证写入执行中断线后返回 `2013`，未重放写入。
+* 在本机 MySQL 26.10.0 独立实例和 Release 构建上，通过 Unix 套接字对比旧缓存与 Quote。单连接访问 500 张测试表，每表 1 种读取、5 种不同字段组合的更新，每组 4 轮共 12,000 次操作，使用手动提交并在断开时回滚。两个版本交替运行 6 组。旧版缓存上限为 3,072 条，首轮准备 3,000 次，随后均命中。Quote 全程预处理次数为 0，在 `max_prepared_stmt_count=0` 的测试实例也能完成全部操作。
+
+| 本机耗时中位数 | 旧版预处理缓存 | Quote |
+| --- | ---: | ---: |
+| 首轮 3,000 次 | 244.6 ms | 170.0 ms |
+| 后续单轮 3,000 次 | 156.8 ms | 162.3 ms |
+| 每组 12,000 次 | 715.8 ms | 657.1 ms |
+
+表中每项独立取中位数。首轮包含各语句首次使用的成本。线上耗时还会受到网络、事务提交频率、字段组合和并发量的影响。

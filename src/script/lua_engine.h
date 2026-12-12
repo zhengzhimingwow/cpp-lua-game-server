@@ -1,0 +1,115 @@
+#pragma once
+
+#include "core/logger.h"
+#include "core/time_util.h"
+#include "core/timer.h"
+#include "db/snapshot_table.h"
+#include "net/tcp_server.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+
+struct lua_State;
+
+namespace game::db {
+class DBProxy;
+struct DBResult;
+}
+
+namespace game::script {
+
+// Lua 5.4 虚拟机封装：
+// 1. 导出 C++ 高性能底层能力给 Lua（日志/审计、网络收发、日历时间、定时器）
+// 2. 统一通过 lua_pcall + traceback 安全调用 Lua 业务入口，任何脚本报错绝不拖崩 C++ 主进程
+// 3. 配合 scripts/main.lua 支持数据与逻辑分离的不停机模块热更新
+class LuaEngine {
+public:
+    LuaEngine();
+    ~LuaEngine();
+
+    LuaEngine(const LuaEngine&) = delete;
+    LuaEngine& operator=(const LuaEngine&) = delete;
+
+    // 仅允许服务端在启动 Lua 之前登记可定时存盘的动态表。
+    bool RegisterSnapshotTable(game::db::SnapshotTable table);
+
+    bool Init(const std::string& script_dir,
+              const std::string& entry_file,
+              game::net::TcpServer* tcp_server,
+              game::core::TimerManager* timers,
+              game::db::DBProxy* db = nullptr);
+
+    void Shutdown();
+
+    // 网络生命周期转发给 Lua 全局入口函数
+    void OnConnect(game::net::ConnId conn_id, const std::string& peer_addr);
+    void OnMessage(game::net::ConnId conn_id, uint16_t msg_id, std::string_view payload);
+    void OnClose(game::net::ConnId conn_id, const std::string& reason);
+
+    // 自然时钟整点回调转发给 Lua
+    void OnClockEvent(const char* lua_func_name, const game::core::DateTime& dt);
+
+    // 主线程停服期间仍允许提交存盘，返回尚未确认的记录数，脚本错误返回 -1。
+    bool OnShutdown();
+    int FlushRecords();
+
+    // 供外部/运维调用触发指定模块热更新
+    bool ReloadModule(const std::string& mod_name);
+
+    lua_State* State() const { return L_; }
+
+private:
+    void RegisterCppModule();
+    bool PushGlobalFunc(const char* name);
+    bool ProtectedCall(int nargs, int nresults, const char* context);
+    void PushDateTimeTable(const game::core::DateTime& dt);
+    void ReleaseTimerRef(game::core::TimerId id);
+
+    // Lua -> C++ 导出函数
+    static int L_LogDebug(lua_State* L);
+    static int L_LogInfo(lua_State* L);
+    static int L_LogWarn(lua_State* L);
+    static int L_LogError(lua_State* L);
+    static int L_LogAudit(lua_State* L);
+    static int L_Send(lua_State* L);
+    static int L_Close(lua_State* L);
+    static int L_NowSec(lua_State* L);
+    static int L_NowMs(lua_State* L);
+    static int L_GetDateTime(lua_State* L);
+    static int L_GetDateInt(lua_State* L);
+    static int L_IsSameDay(lua_State* L);
+    static int L_IsSameWeek(lua_State* L);
+    static int L_AddTimerOnce(lua_State* L);
+    static int L_AddTimerRepeat(lua_State* L);
+    static int L_CancelTimer(lua_State* L);
+    static int L_DbLoadUser(lua_State* L);
+    static int L_DbSaveUser(lua_State* L);
+    static int L_DbInsertUser(lua_State* L);
+    static int L_SnapshotTables(lua_State* L);
+    static int L_DbLoadRecord(lua_State* L);
+    static int L_DbSaveRecord(lua_State* L);
+    static int SubmitRecord(lua_State* L, bool save);
+    static int L_NextId(lua_State* L);
+    static int L_PrepareIds(lua_State* L);
+    static int SubmitUserRequest(lua_State* L, bool save);
+    struct Database;
+    void InitDatabase(game::db::DBProxy& proxy);
+    void OnRecordResult(int ref, bool save, const game::db::DBResult& result,
+                        const game::db::SnapshotTable* table);
+
+    static int LuaLogImpl(lua_State* L, game::core::LogLevel level);
+    static int TracebackHandler(lua_State* L);
+    static LuaEngine* FromLua(lua_State* L);
+
+    lua_State* L_ = nullptr;
+    game::net::TcpServer* tcp_server_ = nullptr;
+    game::core::TimerManager* timers_ = nullptr;
+    std::shared_ptr<Database> db_;
+    std::unordered_map<std::string, game::db::SnapshotPlan> snapshot_tables_;
+    std::unordered_map<game::core::TimerId, int> timer_refs_;
+};
+
+}  // namespace game::script

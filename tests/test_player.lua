@@ -1,0 +1,132 @@
+player = require("gamesvr.player")
+local ready, why = cpp.prepare_ids(sid, "user")
+assert(not ready and why == "pending")
+
+function create_user()
+    assert(cpp.prepare_ids(sid, "user"))
+    for _, bad in ipairs({{user_id = 7}, {unknown = 1}, {level = 1.1}, {level = 2147483648},
+                          {name = string.rep("名", 65)}, {["level\0"] = 1}}) do
+        bad.server_id, bad.account = sid, "test_auto_save"
+        local ok, reason = cpp.db_insert_user(bad, error)
+        assert(not ok and reason == "invalid_fields")
+    end
+    assert(cpp.db_create_user(sid, "test_auto_save", "存档'角色", function(ok, id)
+        assert(ok and id == sid * 1000000000000 + 1)
+        uid = id
+    end))
+end
+
+function load_user(conn_id)
+    assert(player.load(conn_id, uid, function(ok, id)
+        assert(ok and id == uid)
+    end))
+end
+
+function change_progress()
+    local p = assert(G.State.players[uid].progress)
+    assert(not p.dirty and not p.timer and p.row.name == "存档'角色")
+    assert(p.row.level == 1 and p.row.create_time > 0 and p.row.updated_at == p.row.create_time)
+    assert(p.key.user_id == uid and p.key.server_id == nil and p.row.server_id == sid)
+    local function rejected() error("unexpected callback") end
+    assert(not cpp.db_load_record("d_user WHERE 1", p.key, rejected))
+    assert(not cpp.db_load_record("d_id_alloc", p.key, rejected))
+    for _, key in ipairs({{}, {server_id = sid}, {user_id = uid, server_id = sid}}) do
+        local ok, reason = cpp.db_load_record("d_user", key, rejected)
+        assert(not ok and reason == "invalid_key")
+    end
+    for _, bad in ipairs({{}, {[1] = 1}, {account = "other"}, {server_id = sid},
+                          {updated_at = 0}, {["gold = ?"] = 1}, {exp = 1, ["gold\0"] = 2}}) do
+        local ok, why = cpp.db_save_record("d_user", p.key, bad, rejected)
+        assert(not ok and why == "invalid_fields")
+    end
+    assert(not cpp.db_save_record("d_user", p.key,
+        {level = 2, gold = 1, exp = 1, account = "invalid"}, rejected))
+    assert(not cpp.db_save_record("d_user", p.key, {level = 2147483648, gold = 1, exp = 1}, rejected))
+    assert(not cpp.db_save_record("d_user", p.key, {level = 2, gold = "1", exp = 1}, rejected))
+    assert(not player.update(uid, nil))
+    assert(not player.update(uid, {level = 12, account = "invalid"}))
+    assert(p.row.level == 1 and not p.dirty)
+    -- 修改后未入队就改回原值，最后一个脏列撤销时也取消定时器。
+    assert(player.update(uid, {exp = 12, level = 2}))
+    assert(player.update(uid, {exp = 0}))
+    assert(p.dirty_fields.level and not p.dirty_fields.exp and p.timer)
+    assert(player.update(uid, {level = 1}))
+    assert(not p.timer and not p.dirty and not next(p.dirty_fields))
+    assert(player.update(uid, {gold = 10}))
+    local timer = p.timer
+    assert(player.update(uid, {gold = 11}))
+    assert(p.dirty and timer and p.timer == timer)
+end
+
+function change_during_save()
+    local p = G.State.players[uid].progress
+    assert(p.saving and p.saving.values.gold == 11)
+    assert(not p.saving.values.level and not p.saving.values.exp)
+    assert(player.update(uid, {gold = 22}))
+    assert(p.saving.values.gold == 11 and p.version > p.saving.version)
+end
+
+function check_rejected()
+    local p = G.State.players[uid].progress
+    assert(p.dirty and not p.saving and p.timer)
+    local queued, reason = player.flush(uid)
+    assert(not queued and reason == "queue_full" and p.dirty and p.timer and p.dirty_fields.gold)
+end
+
+function save_exp_only()
+    local p = G.State.players[uid].progress
+    assert(player.update(uid, {level = 1, exp = 250}))
+    assert(not p.dirty_fields.level and p.dirty_fields.exp and not p.dirty_fields.gold)
+    assert(player.flush(uid))
+    assert(p.saving.values.exp == 250 and not p.saving.values.gold and not p.saving.values.level)
+end
+
+function save_two_then_change()
+    local p = G.State.players[uid].progress
+    assert(not p.dirty and player.update(uid, {exp = 260, level = 2}))
+    assert(player.flush(uid))
+    assert(p.saving.values.level == 2 and p.saving.values.exp == 260 and not p.saving.values.gold)
+    -- 等级改动后又与在途值相同，确认 2 后无需补写等级。
+    assert(player.update(uid, {level = 3}))
+    assert(player.update(uid, {level = 2}))
+    -- 经验改回入队前的值也必须补存，因为数据库即将确认的是 260。
+    assert(player.update(uid, {exp = 250, gold = 27}))
+end
+
+function save_remaining_fields()
+    local p = G.State.players[uid].progress
+    assert(not p.dirty_fields.level and p.dirty_fields.exp and p.dirty_fields.gold)
+    assert(player.flush(uid))
+    assert(p.saving.values.exp == 250 and p.saving.values.gold == 27 and not p.saving.values.level)
+end
+
+function check_uid_snapshot()
+    assert(cpp.db_load_record("d_user", {user_id = uid}, function(ok, row)
+        assert(ok and row.user_id == uid and row.server_id == nil and row.exp == 250)
+        -- 通用快照没有区服列，与完整玩家记录按相同主键去重。
+        local record, reason = require("common.autosave").track("d_user", row)
+        assert(not record and reason == "record_busy")
+        uid_snapshot_checked = true
+    end))
+end
+
+-- 真正写入 MySQL，但模拟回包丢失。模块应先读回核对，避免重复提交。
+function lose_save_response()
+    local save = cpp.db_save_record
+    cpp.db_save_record = function(name, key, snapshot, callback)
+        return save(name, key, snapshot, function(ok, rows)
+            assert(ok and rows == 1)
+            callback(false, nil, 2013)
+        end)
+    end
+    assert(player.update(uid, {gold = 25}))
+    assert(player.flush(uid))
+    cpp.db_save_record = save
+end
+
+function change_before_logout()
+    assert(not G.State.players[uid].progress.dirty)
+    assert(player.update(uid, {gold = 33}))
+    assert(player.flush(uid))
+    assert(player.update(uid, {gold = 44}))
+end
