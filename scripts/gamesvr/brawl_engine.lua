@@ -223,7 +223,7 @@ local function build_actor(spec, side)
         uid = spec.uid or 0,
         npc_stage_id = spec.npc_stage_id or 0,
         name = spec.name or "",
-        species_id = spec.species_id or 1,
+        species_id = spec.species_id or cfg.CONST.TUANTUAN_ID,
         level = spec.level or 1,
         stats = stats,
         hp = stats.hp_max,
@@ -518,7 +518,7 @@ function M.simulate(attacker_spec, defender_spec, opts)
             check_feign_death(round, def)
             return true
         elseif eff == 2 then
-            -- 2002 狂风猫猫拳：连打 3 拳
+            -- 2002 旋风连拳：连打 3 拳
             local any_hit = false
             for _ = 1, sk.param2 do
                 if def.hp <= 0 then break end

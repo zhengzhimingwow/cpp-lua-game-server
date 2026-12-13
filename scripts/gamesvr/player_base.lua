@@ -1,4 +1,6 @@
 -- 启服和创角共用常驻基础行。在线时只为这份数据分配存盘句柄。
+local PlayerModule = require("config.enums").PlayerModule
+local cfg = require("config.brawl_cfg")
 local autosave = require("common.autosave")
 local PlayerModules = require("common.player_modules")
 local M = {}
@@ -12,12 +14,12 @@ local function account_key(server_id, account)
     return tostring(server_id) .. "\0" .. account
 end
 
-function M.new_row(server_id, account, name, now, species_id, combat_power)
+function M.new_row(server_id, account, name, now, combat_power)
     return {
         server_id = server_id,
         account = account,
         name = name,
-        species_id = species_id or 3,
+        species_id = cfg.CONST.TUANTUAN_ID,
         level = 1,
         exp = 0,
         combat_power = combat_power or 0,
@@ -57,7 +59,7 @@ function M.on_player_load(p, data)
 end
 
 function M.update(user_id, changes)
-    local data = PlayerModules.get(user_id, "base")
+    local data = PlayerModules.get(user_id, PlayerModule.BASE)
     if not data then return false, "offline" end
     return autosave.update(data.record, changes)
 end

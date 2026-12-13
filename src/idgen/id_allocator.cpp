@@ -103,7 +103,7 @@ struct IdAllocator::Pool : std::enable_shared_from_this<Pool> {
         };
         const auto now = game::core::TimeUtil::NowSec();
         if (create && biz == "user") {
-            // 老服若缺发号记录，禁止从 1 重发。先由迁移流程恢复可信的历史上限。
+            // 已有角色但缺发号记录时，禁止从 1 重发，需先恢复可信的历史上限。
             const int64_t base = sid * IdAllocator::kStride;
             CheckSubmit(db.AsyncExecute(sid,
                 "INSERT INTO d_id_alloc (server_id, biz_type, max_seq, step, updated_at) "

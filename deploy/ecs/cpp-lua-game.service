@@ -1,0 +1,26 @@
+[Unit]
+Description=CPP Lua GameSvr
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=cpp-lua-game
+WorkingDirectory=/var/lib/cpp-lua-game
+Environment=TZ=Asia/Shanghai GAME_LISTEN_HOST=127.0.0.1 GAME_DB_HOST=127.0.0.1 GAME_DB_PORT=19306 GAME_DB_USER=game_svr GAME_DB_NAME=game_svr_db GAME_DB_WORKERS=2
+EnvironmentFile=/etc/cpp-lua-game/server.env
+ExecStartPre=/bin/sh -c 'test -n "$$GAME_DB_PASSWORD"'
+ExecStart=/opt/cpp-lua-game/bin/game_server gamesvr 19901 /opt/cpp-lua-game/scripts
+Restart=on-failure
+RestartSec=8s
+TimeoutStopSec=60s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

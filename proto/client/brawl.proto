@@ -67,7 +67,7 @@ message PendingUpgrade {
 message FighterProfile {
   int64 user_id = 1;
   string name = 2;
-  int32 species_id = 3;           // 动物物种 ID（1卡皮巴拉 2大橘 3柴犬 4哈士奇 5大鹅 6袋鼠）
+  int32 species_id = 3;           // 角色形象 ID，取自 s_species
   int32 level = 4;
   int64 exp = 5;
   int64 next_level_exp = 6;
@@ -119,6 +119,64 @@ message BattleReplay {
   repeated BattleEvent events = 7;
 }
 
+// 数量在背包中表示当前持有量，在奖励中表示本次实际增加量。
+message ItemAmount {
+  int32 item_id = 1;
+  int64 quantity = 2;
+  string name = 3;
+}
+
+// 查询本人指定玩法的当前周期额度。共享额度省略 scope_ids，独立额度每次查询 1~100 个对象。
+message C2S_CounterList {
+  int32 counter_id = 1;
+  repeated int64 scope_ids = 2;
+}
+
+message CounterUsage {
+  int64 scope_id = 1;
+  int32 free_used = 2;
+  int32 paid_used = 3;
+  int32 free_left = 4;
+  int32 paid_left = 5;
+}
+
+message S2C_CounterList {
+  int32 counter_id = 1;
+  int64 period_id = 2;           // 日、周取周期起始时间戳，活动取配置期号
+  int32 free_limit = 3;
+  int32 paid_limit = 4;
+  ItemAmount price = 5;           // 单次价格，纯免费时省略
+  repeated CounterUsage usages = 6;
+  int64 reset_at = 7;            // 当前周期结束时间戳，不含该秒
+  int32 reset_type = 8;          // 1=每日，2=每周，3=每期
+  int64 server_time = 9;         // 查询时服务器时间戳，秒
+}
+
+// 玩家行为只能由服务端记录。客户端按规则号查询本人的进度。
+message C2S_BehaviorList {
+  repeated int32 rule_ids = 1;  // 1~100 个不同的已启用规则
+}
+
+message BehaviorProgress {
+  int32 rule_id = 1;
+  string name = 2;
+  int64 progress = 3;
+  int64 target = 4;
+  bool reached = 5;
+  bool active = 6;
+  int64 period_id = 7;
+  int64 reset_at = 8;          // Unix 秒，永久和未开放时为 0
+}
+
+message S2C_BehaviorList {
+  repeated BehaviorProgress entries = 1;
+}
+
+message C2S_ItemList {}
+message S2C_ItemList {
+  repeated ItemAmount items = 1;
+}
+
 // 战后结算摘要
 message BattleReward {
   int64 exp_gained = 1;
@@ -126,6 +184,8 @@ message BattleReward {
   int32 level_before = 3;
   int32 level_after = 4;
   bool stamina_refilled = 5;      // 本场升级触发了体力回满
+  repeated ItemAmount items = 6;
+  bool items_capped = 7;          // 有物品因持有上限未全额到账
 }
 
 // ==================== 顶层请求 / 响应 ====================
@@ -135,7 +195,7 @@ message C2S_DevLogin {
   int32 server_id = 1;
   string account = 2;
   string name = 3;                // 新账号首次创角时使用
-  int32 species_id = 4;           // 新账号首次创角时选择动物（1~6）
+  reserved 4;
 }
 
 message S2C_DevLogin {
@@ -153,6 +213,7 @@ message S2C_FighterInfo {
 // 发起 PVE 都市街头踢馆（若存在未完成的升级三选一则返回 ERROR_PENDING_PICK_FIRST）
 message C2S_PveChallenge {
   int32 stage_id = 1;             // 目标关卡（需 <= pve_max_cleared + 1）
+  ItemAmount confirmed_cost = 2;  // 免费额度不足时需确认物品ID和数量，价格由服务端校验
 }
 
 message S2C_PveChallenge {
@@ -181,8 +242,8 @@ message PvpTarget {
   int32 species_id = 5;
   int32 level = 6;
   int64 combat_power = 7;
-  int32 today_attacked = 8;       // 今日已主动挑战该目标的次数
-  int32 daily_limit = 9;          // 每日单目标主动挑战上限（默认 3）
+  int32 period_attacked = 8;       // 当前周期已主动挑战该目标的次数
+  int32 period_limit = 9;          // 单目标周期上限（默认每日 3）
 }
 
 message BattleRecordSummary {

@@ -25,6 +25,12 @@ export const MSG_ID = {
   S2C_BattleRecordList: 2206,
   C2S_GetBattleReplay: 2207,
   S2C_GetBattleReplay: 2208,
+  C2S_ItemList: 2301,
+  S2C_ItemList: 2302,
+  C2S_CounterList: 2303,
+  S2C_CounterList: 2304,
+  C2S_BehaviorList: 2305,
+  S2C_BehaviorList: 2306,
 };
 
 export const MSG_NAME_BY_ID = Object.fromEntries(
@@ -42,17 +48,21 @@ export const ERROR_CODE = {
   101: "当前连接已登录",
   102: "角色忙碌中，请稍后重试",
   103: "角色名不能为空且不超过64字",
-  104: "请选择有效的动物物种",
+  105: "服务端未启用 MySQL，无法登录。请设置 GAME_DB_PASSWORD 后重启服务端。",
   200: "体力不足！休息一会儿再打吧",
   201: "该街头霸主尚未解锁",
   202: "当前没有待选择的升级盲盒",
   203: "选择的盲盒选项无效",
   204: "请先选完升级三选一盲盒，再打下一局！",
-  205: "今天已经揍过这只猫 3 次啦，换只猫欺负吧！",
+  205: "本周期挑战该对手的次数已用完",
   206: "该战报已复仇过或已超过 24 小时有效期",
-  207: "目标猫猫暂无防守快照",
+  207: "目标对手暂无防守快照",
   208: "该战报已过期或不存在",
   209: "刷新太快啦，请稍等几秒再刷",
+  220: "本周期挑战次数已用完",
+  221: "请核对最新价格，再确认挑战",
+  222: "付费挑战所需物品不足",
+  223: "当前不在活动期内",
 };
 
 const utf8Enc = new TextEncoder();
@@ -216,18 +226,57 @@ const SCHEMAS = {
     6: ["defender", "BattleActorSnapshot"],
     7: ["events", "BattleEvent", true],
   },
+  ItemAmount: {
+    1: ["item_id", "int32"],
+    2: ["quantity", "int64"],
+    3: ["name", "string"],
+  },
+  C2S_CounterList: { 1: ["counter_id", "int32"], 2: ["scope_ids", "int64", true] },
+  CounterUsage: {
+    1: ["scope_id", "int64"],
+    2: ["free_used", "int32"],
+    3: ["paid_used", "int32"],
+    4: ["free_left", "int32"],
+    5: ["paid_left", "int32"],
+  },
+  S2C_CounterList: {
+    1: ["counter_id", "int32"],
+    2: ["period_id", "int64"],
+    3: ["free_limit", "int32"],
+    4: ["paid_limit", "int32"],
+    5: ["price", "ItemAmount"],
+    6: ["usages", "CounterUsage", true],
+    7: ["reset_at", "int64"],
+    8: ["reset_type", "int32"],
+    9: ["server_time", "int64"],
+  },
+  C2S_BehaviorList: { 1: ["rule_ids", "int32", true] },
+  BehaviorProgress: {
+    1: ["rule_id", "int32"],
+    2: ["name", "string"],
+    3: ["progress", "int64"],
+    4: ["target", "int64"],
+    5: ["reached", "bool"],
+    6: ["active", "bool"],
+    7: ["period_id", "int64"],
+    8: ["reset_at", "int64"],
+  },
+  S2C_BehaviorList: { 1: ["entries", "BehaviorProgress", true] },
+  C2S_ItemList: {},
+  S2C_ItemList: { 1: ["items", "ItemAmount", true] },
   BattleReward: {
     1: ["exp_gained", "int64"],
     2: ["first_clear", "bool"],
     3: ["level_before", "int32"],
     4: ["level_after", "int32"],
     5: ["stamina_refilled", "bool"],
+    6: ["items", "ItemAmount", true],
+    7: ["items_capped", "bool"],
   },
   C2S_DevLogin: {
     1: ["server_id", "int32"],
     2: ["account", "string"],
     3: ["name", "string"],
-    4: ["species_id", "int32"],
   },
   S2C_DevLogin: {
     1: ["is_new_user", "bool"],
@@ -239,6 +288,7 @@ const SCHEMAS = {
   },
   C2S_PveChallenge: {
     1: ["stage_id", "int32"],
+    2: ["confirmed_cost", "ItemAmount"],
   },
   S2C_PveChallenge: {
     1: ["replay", "BattleReplay"],
@@ -260,8 +310,8 @@ const SCHEMAS = {
     5: ["species_id", "int32"],
     6: ["level", "int32"],
     7: ["combat_power", "int64"],
-    8: ["today_attacked", "int32"],
-    9: ["daily_limit", "int32"],
+    8: ["period_attacked", "int32"],
+    9: ["period_limit", "int32"],
   },
   BattleRecordSummary: {
     1: ["record_id", "int64"],
@@ -455,7 +505,7 @@ export class GameSocket {
       ws.onerror = () => {
         if (!settled) {
           settled = true;
-          this.onStatus("disconnected", "连接失败，请确认本机 game_server 已启动");
+          this.onStatus("disconnected", "连接游戏服失败");
           reject(new Error("WebSocket 连接失败"));
         }
       };

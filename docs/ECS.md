@@ -1,0 +1,83 @@
+# 阿里云 ECS 私有试玩
+
+H5 由云端 Nginx 提供静态网页，浏览器使用同一入口的 `/ws` 请求游戏服。本机无需另外运行游戏服或静态服务器。当前开发登录直接按账号名读档，游戏和网页入口仅供私有试玩。MySQL 有单独的公网连接配置。
+
+## 访问
+
+在有 SSH 权限的电脑上，把 `ECS_HOST` 和 `ECS_KEY` 分别设为主机地址和密钥路径，保持以下命令运行。
+
+```sh
+ssh -NT -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 \
+  -i "$ECS_KEY" -L 127.0.0.1:19080:127.0.0.1:19080 "admin@$ECS_HOST"
+```
+
+用本机浏览器打开 [云端试玩](http://127.0.0.1:19080/)。`19080` 是转发入口，`8080` 是本机独立开发环境。云端使用独立新库，不会同步本机角色。断开 SSH 只会中断访问，ECS 上的服务继续运行。
+
+| 组件 | 云主机端口 | 运行位置 |
+| --- | --- | --- |
+| H5 和 WebSocket 代理 | 19080 | [Nginx](../deploy/ecs/nginx.conf)，网页目录 `/opt/cpp-lua-game/web` |
+| GameSvr | 19901 | [systemd](../deploy/ecs/cpp-lua-game.service)，程序和 Lua 在 `/opt/cpp-lua-game`，日志在 `/var/lib/cpp-lua-game/logs` |
+| MySQL 8.4 | 19306（当前为公网 IPv4） | [Compose](../deploy/ecs/compose.yaml) 独立卷 `cpp-lua-game_data`，包含 `game_svr_db` 和 `game_cfg_db` |
+
+绑定域名前需确定主机名、访问人群及站点访问控制。当前 Nginx 校验 WebSocket Origin 与入口协议、主机和端口一致。若后续在外层终止 TLS，须按最终 HTTPS 域名单独校验 Origin，保持页面与 WebSocket 共用访问限制和对应的路径，并转发 [WebSocket 升级头](https://nginx.org/en/docs/http/websocket.html)。网页支持同目录 `wss` 路径。本次未设置公网 DNS 或证书。
+
+## MySQL 公网直连
+
+[Compose](../deploy/ecs/compose.yaml) 默认绑定 `127.0.0.1`。当前实例在 `/opt/cpp-lua-game/.env` 单独设置 `GAME_MYSQL_BIND=0.0.0.0`，将主机 TCP 19306 映射到容器 3306。GameSvr 继续连接 `127.0.0.1:19306`。建议在阿里云安全组中仅允许管理电脑的公网 IP 访问 TCP 19306，参见[安全组规则](https://www.alibabacloud.com/help/en/ecs/user-guide/add-a-security-group-rule)。
+
+Navicat 连接类型选 MySQL，主机填 ECS 公网 IPv4，端口填 `19306`，用户名填 `game_svr`，关闭 SSH 隧道并启用 SSL，选择校验 CA。该账号可读写业务库、只读配置库。MySQL 启用 `require_secure_transport=ON`，[TCP 连接需要 TLS](https://dev.mysql.com/doc/refman/8.4/en/using-encrypted-connections.html)。以下命令通过已核对指纹的 SSH 连接取回 CA 公共证书，验证连接时提示输入游戏账号密码。
+
+```sh
+ssh -i "$ECS_KEY" "admin@$ECS_HOST" 'sudo docker exec cpp-lua-game-mysql-1 cat /var/lib/mysql/ca.pem' > mysql-ca.pem
+mysql --protocol=TCP -h "$ECS_HOST" -P 19306 -u game_svr -p \
+  --ssl-mode=VERIFY_CA --ssl-ca=mysql-ca.pem \
+  -e "SHOW SESSION STATUS LIKE 'Ssl_cipher'; SELECT COUNT(*) FROM game_svr_db.d_user; SELECT COUNT(*) FROM game_cfg_db.s_behavior_rule;"
+```
+
+要恢复仅本机访问，在安全组撤掉 19306 的外部入站规则，修改 `/opt/cpp-lua-game/.env` 中的 `GAME_MYSQL_BIND=127.0.0.1`。确认无在线玩家且有备份后，在 `/opt/cpp-lua-game` 执行以下操作。保留已有数据卷，MySQL 健康后再启动游戏服。
+
+```sh
+sudo systemctl stop cpp-lua-game &&
+sudo docker compose up -d --no-deps --pull never --wait --wait-timeout 100 mysql &&
+sudo systemctl start cpp-lua-game
+```
+
+## 首次安装
+
+本次验证环境为 Ubuntu 24.04 x86-64、GCC 13、CMake 3.28、Protobuf 3.21、Boost 1.83、MySQL 客户端开发库 8.0、Docker Compose v2。确保 Docker 有 `mysql:8.4` 和 `nginx:1.28-alpine` 两个镜像。在 ECS 的源码根目录运行以下命令，编译目录位于源码目录旁边。双核小内存实例使用单任务编译。
+
+```sh
+cmake -S . -B ../build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG"
+cmake --build ../build --target game_server --parallel 1
+sudo bash deploy/ecs/bootstrap.sh
+sudo install -m 0755 ../build/game_server /opt/cpp-lua-game/bin/game_server
+sudo cp -R scripts /opt/cpp-lua-game/
+sudo chmod -R a+rX /opt/cpp-lua-game/scripts
+sudo install -m 0644 deploy/ecs/cpp-lua-game.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now cpp-lua-game.service
+sudo docker compose -f /opt/cpp-lua-game/compose.yaml up -d --pull never web
+```
+
+[初始化脚本](../deploy/ecs/bootstrap.sh) 仅适用于新环境，遇到同名目录、卷或占用端口会停止。它使用 `sql/init.sql` 的结构部分和 `sql/cfg_seed.sql` 的种子，在云主机单独生成数据库密码。服务器从 `/etc/cpp-lua-game/server.env` 读取业务凭据，H5 不存放数据库密码。现有部署更新时保留数据卷和凭据，按项目约定直接同步变更的表结构及配置，不能重跑初始化。
+
+## 检查与更新
+
+```sh
+sudo systemctl status cpp-lua-game --no-pager
+sudo docker compose -f /opt/cpp-lua-game/compose.yaml ps
+sudo journalctl -u cpp-lua-game -n 30 --no-pager
+sudo sh -c 'tail -n 20 /var/lib/cpp-lua-game/logs/gamesvr_$(date +%F).log'
+curl -fsS http://127.0.0.1:19080/ | grep '<title>'
+```
+
+确认数据库为 `healthy`、游戏服为 `active`，启动日志有 `source=game_cfg_db`。重启单个游戏服用 `sudo systemctl restart cpp-lua-game`。仅更新网页时同步 `tools/web_client/` 的完整内容到 `/opt/cpp-lua-game/web/` 并刷新浏览器。保留 `tuantuan/` 子目录，包含动作预览、Three.js、着色器、样式、PNG 和 GLB。检查 `/tuantuan/tuantuan.glb` 实际返回模型文件。正在运行的程序和脚本来自安装目录，修改源码副本不会自动上线。
+
+首次切换至[小象团团](TUANTUAN.md)还需同步服务端程序、脚本与配置。先备份两库，停服后在原库中保留形象 7、移除已弃用的形象行，现有玩家和防守快照指向 7。参考当前 `sql/cfg_seed.sql` 同步 10 关、技能 2002、武器 1009 和物品 3001、3002 的配置。检查 [配置校验](CONFIG_DESIGN.md) 通过后再开放登录。本次团团验证仅在本机完成。
+
+## 验证记录
+
+2026-12-13，云端 Release 构建通过。独立 MySQL 含 10 张业务表、12 张配置表。云端协议和热更测试通过。Chrome 经 SSH 隧道加载当时的登录页，同源 WebSocket 通过 Nginx 完成测试区 99991 的创角、踢馆、战报回放、物品与次数查询及重登。二次登录保留 50 金币和 1 场记录，回放未重复计数。非同源请求返回 403。本机 Debug 构建和 15 项 CTest 通过。
+
+2026-12-13，变更端口前备份两库并核对 22 张表。公网 TCP 19306 经 CA 校验后读到 1 个角色及 11 条行为规则，游戏服重启恢复 1 个角色和 1 份防守快照，网页入口返回 HTTP 200。

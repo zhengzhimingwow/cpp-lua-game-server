@@ -1,0 +1,50 @@
+.battle-stage {
+  position: relative;
+  container-type: inline-size;
+  height: clamp(255px, 66vw, 340px);
+  overflow: hidden;
+  background: #f5dfa8;
+}
+.stage-banner.slam { top: auto; bottom: 5px; padding-block: 4px; }
+.stage-meadow { display: block; width: 100%; height: 100%; object-fit: cover; }
+.battle-stage.dim-stage::after {
+  content: ""; position: absolute; inset: 0; background: #2b214866; pointer-events: none; z-index: 4;
+}
+.hud-row { grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); z-index: 9; }
+.hud-name { gap: 6px; color: #423341; text-shadow: 0 1px 1px #fff; white-space: nowrap; }
+.hud-name span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.hp-outer { border-color: #4e3843; background: #694e5e; }
+.hp-bar { background: linear-gradient(#ffc146, #ff6a24); }
+.hud-side.right .hp-bar { background: linear-gradient(#69eed2, #10b9b8); }
+.vs-badge { color: #fff5c4; text-shadow: 0 2px #ad5428, 0 1px 6px #653a22; }
+
+.fighter {
+  --size: min(280px, 55cqw);
+  position: absolute; z-index: 5; pointer-events: none;
+  width: var(--size); height: var(--size); bottom: calc(32px - var(--size) * .208);
+}
+.fighter-left { left: calc(22.5% - var(--size) * .5); }
+.fighter-right { right: calc(22.5% - var(--size) * .5); }
+.fighter-right .fighter-rig { transform: scaleX(-1); }
+.fighter-rig { position: relative; height: 100%; }
+.fighter-rig canvas { position: absolute; left: -27%; width: 154%; height: 100%; display: block; }
+.fighter-rig .tuantuan-img { position: absolute; inset: 12%; width: 76%; height: 76%; }
+.fighter.flash-white .fighter-rig { filter: brightness(1.7) saturate(.5); }
+.fighter-shadow {
+  position: absolute; top: 75%; left: 50%; width: 48%; height: 9%;
+  transform: translateX(-50%); border-radius: 50%;
+  background: radial-gradient(ellipse, #75533477, #77673933 62%, transparent 72%);
+}
+.held-item { position: absolute; left: 60%; top: 60%; width: 29%; transform-origin: 50% 80%; }
+.held-item svg { display: block; width: 100%; }
+.status-row { top: 7%; }
+@container (max-width: 510px) {
+  .hud-row { left: 9px; right: 9px; gap: 8px; }
+  .hud-name { font-size: 11px; gap: 2px; }
+  .hp-outer { height: 13px; }
+  .vs-badge { font-size: 13px; }
+  .stage-banner { top: 50px; font-size: 13px; }
+  .status-row { top: 1%; }
+}
+
+.battle-stage.settled :is(.hp-trail, .hp-bar) { transition: none; }

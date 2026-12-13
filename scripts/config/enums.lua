@@ -1,0 +1,45 @@
+-- 固定的业务约定。随配置扩展的 ItemID、CounterID、BehaviorType 由 brawl_cfg 发布。
+local Enum = require("common.enum")
+
+---@enum PlayerModule
+local PlayerModule = {
+    BASE = "base",
+    FIGHTER = "fighter",
+    ARSENAL = "arsenal",
+    ITEMS = "items",
+    COUNTERS = "counters",
+    BEHAVIOR = "behavior",
+    BRAWL = "brawl",
+    PVP = "pvp",
+}
+
+---@enum ItemReason
+local ItemReason = {
+    PVE = 1,
+    PVP = 2,
+    REVENGE = 3,
+    COUNTER = 4,
+    QUEST = 5,
+    CRAFT = 6,
+}
+
+---@enum ItemDirection
+local ItemDirection = { GAIN = 1, SPEND = 2 }
+
+---@enum RewardID
+local RewardID = { WIN = 1, LOSS = 2, FIRST_CLEAR = 3 }
+
+---@enum ResetType
+local ResetType = { PERMANENT = 0, DAILY = 1, WEEKLY = 2, PERIOD = 3 }
+
+---@enum BehaviorMode
+local BehaviorMode = { COUNT = "count", SUM = "sum", MAX = "max" }
+
+return {
+    PlayerModule = Enum.readonly("PlayerModule", PlayerModule),
+    ItemReason = Enum.readonly("ItemReason", ItemReason),
+    ItemDirection = Enum.readonly("ItemDirection", ItemDirection),
+    RewardID = Enum.readonly("RewardID", RewardID),
+    ResetType = Enum.readonly("ResetType", ResetType),
+    BehaviorMode = Enum.readonly("BehaviorMode", BehaviorMode),
+}

@@ -153,15 +153,15 @@ int main() {
     CHECK(conn.Query(find_user, {kTestServer, "x' OR '1'='1"}, res));
     CHECK(res.rows.empty());
 
-    // 3. 仅凭全局 UID 更新，另一个区服同账号的角色不受影响。
-    CHECK(conn.Execute("INSERT INTO d_user_wallet (user_id) VALUES (?), (?)",
+    // 3. 按全局 UID 和物品编号更新，另一个区服同账号的角色不受影响。
+    CHECK(conn.Execute("INSERT INTO d_user_item (user_id, item_id) VALUES (?, 1), (?, 1)",
                        {kTestUid, kOtherUid}) == 2);
     constexpr SqlTemplate add_gold =
-        "UPDATE d_user_wallet SET gold = gold + ? WHERE user_id = ?";
+        "UPDATE d_user_item SET quantity = quantity + ? WHERE user_id = ? AND item_id = 1";
     CHECK(conn.Execute(add_gold, {100, kTestUid}) == 1);
-    CHECK(conn.Query("SELECT gold FROM d_user_wallet WHERE user_id = ?", {kOtherUid}, res));
+    CHECK(conn.Query("SELECT quantity FROM d_user_item WHERE user_id = ? AND item_id = 1", {kOtherUid}, res));
     CHECK(res.rows.at(0).at(0) == "0");
-    CHECK(conn.Query("SELECT gold FROM d_user_wallet WHERE user_id = ?", {kTestUid}, res));
+    CHECK(conn.Query("SELECT quantity FROM d_user_item WHERE user_id = ? AND item_id = 1", {kTestUid}, res));
     CHECK(res.rows[0][0] == "100");
 
     // 4. 唯一键冲突 (server_id, account) -> -1，错误码 1062
@@ -173,17 +173,17 @@ int main() {
     CHECK(conn.Execute(insert_user, {kTestUid + 1, kTestServer, "after_error", "ok"}) == 1);
 
     // 5. 占位符数量与参数不一致 -> 拒绝执行
-    CHECK(conn.Execute("UPDATE d_user_wallet SET gold = ? WHERE user_id = ?", {999}) == -1);
+    CHECK(conn.Execute("UPDATE d_user_item SET quantity = ? WHERE user_id = ? AND item_id = 1", {999}) == -1);
     CHECK(!conn.Query("SELECT ? AS v", {1, 2}, res));
     CHECK(res.rows.empty() && res.columns.empty());
-    CHECK(!conn.Query("UPDATE d_user_wallet SET gold = ? WHERE user_id = ?", {999, kTestUid}, res));
-    CHECK(conn.Query("SELECT gold FROM d_user_wallet WHERE user_id = ?", {kTestUid}, res));
+    CHECK(!conn.Query("UPDATE d_user_item SET quantity = ? WHERE user_id = ? AND item_id = 1", {999, kTestUid}, res));
+    CHECK(conn.Query("SELECT quantity FROM d_user_item WHERE user_id = ? AND item_id = 1", {kTestUid}, res));
     CHECK(res.rows[0][0] == "100");  // 未被修改
 
     // 6. 模板中直接拼值（带引号）-> 拒绝执行
     CHECK(conn.Execute("UPDATE d_user SET name = 'hacked' WHERE user_id = ?", {kTestUid}) == -1);
     // 模板中带分号（多语句）-> 拒绝执行
-    CHECK(conn.Execute("UPDATE d_user_wallet SET gold = ? WHERE user_id = ?; SELECT 1", {0, kTestUid}) == -1);
+    CHECK(conn.Execute("UPDATE d_user_item SET quantity = ? WHERE user_id = ? AND item_id = 1; SELECT 1", {0, kTestUid}) == -1);
     CHECK(!conn.Query("SELECT 1; SELECT 2", res));
 
     // 7. 禁用反斜杠转义时仍能按字节往返，包含中文、引号、问号和内嵌 NUL。

@@ -34,7 +34,7 @@ return M
 - `name` 是唯一的 Lua 模块名。文件返回普通表。只实现用到的函数，不用修改 `main.lua` 或额外注册定时器。
 - `deps` 可以省略。列出需要先初始化的模块。普通工具库可以直接 `require`。两个模块在运行中相互调用时，可在函数中按需 `require`，避免把双方都列为对方的启动依赖。
 - `validate` 是可选校验函数，接受模块表，通过时返回 `true`。清单提供 `exports(...)` 检查必需接口。消息处理器另行检查连接回调和全部 `C2S_` 函数。
-- `player_key` 为每次登录分配独立的 `p.modules[key]`，键在清单中唯一。按依赖顺序加载、跨天、登录，逆序下线、释放。示例和失败处理见[玩家模块管理器](PLAYER_DATA_DESIGN.md#玩家模块管理器)。
+- `player_key` 取自 [PlayerModule](../scripts/config/enums.lua)，为每次登录分配独立的 `p.modules[key]`，键在清单中唯一。按依赖顺序加载、跨天、登录，逆序下线、释放。示例和失败处理见[玩家模块管理器](PLAYER_DATA_DESIGN.md#玩家模块管理器)。
 - `M.events` 声明常驻业务监听，键为事件名，值为同步函数。启动和热更完成前都会复核监听表。监听返回值被忽略，异常只影响当前监听。参数和示例见 [Lua 业务事件](LUA_EVENTS.md)。
 - 管理器先检查整个依赖图，再按清单及依赖数组的顺序进行深度优先加载。依赖先于使用方，共享依赖只加载和初始化一次。清单有空洞、重名、缺少依赖或出现环会终止启动。模块表及回调类型全部验证通过后才执行初始化。
 - 依赖图只管理清单中显式声明的关系。清单、依赖或模块名称变化需要重启。接口调用直接使用 `require("模块名")` 返回的表。
@@ -71,7 +71,7 @@ kill -USR1 "$PID"
 | --- | --- |
 | 单模块 | 只写一行，如 `gamesvr.brawl_engine` |
 | 多模块 | 每行一个模块名。无需按依赖关系手工排序 |
-| 全部已登记模块 | 只写一行 `*`。当前包括配置转换、通用协程、自动存盘、玩法和监控等 13 个模块 |
+| 全部已登记模块 | 只写一行 `*`。当前包括配置转换、通用协程、自动存盘、玩法和监控等 15 个模块 |
 | 处理器及数据库配置 | 发送 `SIGHUP`，忽略清单。更新 `gamesvr.handler`，启用 MySQL 时另行[重读配置表](CONFIG_DESIGN.md#3-数据发布)，两项独立判断结果 |
 
 清单必须是 1 到 16,384 字节的普通文件，不能是符号链接。支持空行、行首行尾的空白和 `#` 注释。空清单、路径、重复名称、未知模块、混用 `*` 和模块名都会拒绝整批。运行时清单由本地维护，已加入 Git 忽略规则。多个进程共享脚本目录时也共享该文件，只有收到信号的进程执行更新。
@@ -102,7 +102,7 @@ local ok, reason = G.reload({"gamesvr.handler", "gamesvr.brawl"})
 
 ```sh
 cmake --build build --parallel 4
-ctest --test-dir build --output-on-failure -R 'module_manager|player_modules|module_lifecycle|lua_event|lua_hot_reload'
+ctest --test-dir build --output-on-failure -R 'module_manager|player_modules|player_items|player_counters|player_behavior|module_lifecycle|lua_event|lua_hot_reload'
 ```
 
 [管理器测试](../tests/test_module_manager.lua)覆盖无效依赖、菱形依赖、部分初始化失败、时钟异常、热更回退和逆序清理。[宿主测试](../tests/test_module_manager.cpp)检查失败后重建 VM 和重复停服。[进程测试](../tests/test_module_lifecycle.py)在临时副本中启动服务，验证真实握手、秒回调、SIGHUP、SIGTERM 和故障退出码。

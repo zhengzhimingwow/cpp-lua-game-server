@@ -26,7 +26,9 @@ using game::db::UserStore;
 using game::db::generated::DUser;
 using game::db::generated::DUserArsenal;
 using game::db::generated::DUserFighter;
-using game::db::generated::DUserWallet;
+using game::db::generated::DUserItem;
+using game::db::generated::DUserCounter;
+using game::db::generated::DUserBehavior;
 
 int Reject(lua_State* L, const char* reason) {
     lua_pushboolean(L, false);
@@ -267,11 +269,8 @@ bool LuaEngine::PreloadUsers() {
         }
         return result;
     };
-    auto schema = query("SELECT TABLE_NAME FROM information_schema.COLUMNS "
-                        "WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = ? AND TABLE_NAME IN (?, ?)",
-                        {"gold", "d_user", "d_user_wallet"});
-    if (!schema.ok || schema.data.rows.size() != 1 || schema.data.rows[0][0] != "d_user_wallet") {
-        LOG_ERROR("[DB] Check sql/migrations/20261212_split_wallet.sql before startup");
+    if (!query("SELECT user_id, item_id, quantity, updated_at FROM d_user_item LIMIT 0", {}).ok) {
+        LOG_ERROR("[DB] Cannot read d_user_item. Check schema and SELECT permissions against sql/init.sql");
         return false;
     }
     constexpr int page_size = 512;
@@ -356,11 +355,13 @@ int LuaEngine::L_SnapshotTables(lua_State* L) {
     if (!engine) return 1;
     for (const auto& [name, plan] : engine->snapshot_tables_) {
         const auto& table = plan.Table();
-        lua_createtable(L, 0, 3);
+        lua_createtable(L, 0, 4);
         lua_pushstring(L, table.shard_key.c_str());
         lua_setfield(L, -2, "shard_key");
         PushColumns(L, table.keys);
         lua_setfield(L, -2, "keys");
+        lua_pushboolean(L, name == DUserCounter::kTable || name == DUserBehavior::kTable);
+        lua_setfield(L, -2, "full_snapshot");
         PushColumns(L, table.fields);
         lua_setfield(L, -2, "fields");
         lua_setfield(L, -2, name.c_str());
@@ -389,9 +390,61 @@ int LuaEngine::SubmitRecord(lua_State* L, bool save) {
         if (!update) return Reject(L, "invalid_fields");
     }
     if (!BindKeys(L, *table, params, shard)) return Reject(L, "invalid_key");
+    const bool item = table->name == DUserItem::kTable;
+    const bool counter = table->name == DUserCounter::kTable;
+    const bool behavior = table->name == DUserBehavior::kTable;
+    if (item && save) {
+        // BindUpdate 绑定可写列和时间，BindKeys 追加复合键。首次获得物品时没有旧行。
+        static_assert(DUserItem::kWritable.size() == 1 &&
+                      DUserItem::kColumns[DUserItem::kWritable[0]].name == "quantity" &&
+                      DUserItem::kColumns[DUserItem::kKeys[0]].name == "user_id" &&
+                      DUserItem::kColumns[DUserItem::kKeys[1]].name == "item_id");
+        if (params.size() != 4 || params[0].IntVal() < 0 || shard <= 0 || params[3].IntVal() <= 0)
+            return Reject(L, "invalid_fields");
+        update = game::db::SqlTemplate(
+            "INSERT INTO d_user_item (quantity, updated_at, user_id, item_id) VALUES (?, ?, ?, ?) AS incoming "
+            "ON DUPLICATE KEY UPDATE quantity = incoming.quantity, updated_at = incoming.updated_at");
+    } else if (behavior && save) {
+        static_assert(DUserBehavior::kWritable.size() == 3 &&
+                      DUserBehavior::kColumns[DUserBehavior::kWritable[0]].name == "period_id" &&
+                      DUserBehavior::kColumns[DUserBehavior::kWritable[1]].name == "reset_at" &&
+                      DUserBehavior::kColumns[DUserBehavior::kWritable[2]].name == "progress" &&
+                      DUserBehavior::kColumns[DUserBehavior::kKeys[0]].name == "user_id" &&
+                      DUserBehavior::kColumns[DUserBehavior::kKeys[1]].name == "rule_id");
+        if (params.size() != 6 || params[0].IntVal() < 0 || params[1].IntVal() < 0 ||
+            (params[0].IntVal() == 0) != (params[1].IntVal() == 0) ||
+            params[2].IntVal() < 0 || shard <= 0 || params[5].IntVal() <= 0)
+            return Reject(L, "invalid_fields");
+        update = game::db::SqlTemplate(
+            "INSERT INTO d_user_behavior (period_id, reset_at, progress, updated_at, user_id, rule_id) "
+            "VALUES (?, ?, ?, ?, ?, ?) AS incoming ON DUPLICATE KEY UPDATE "
+            "period_id = incoming.period_id, reset_at = incoming.reset_at, "
+            "progress = incoming.progress, updated_at = incoming.updated_at");
+    } else if (counter && save) {
+        // 周期与两类已用次数必须同时覆盖，避免新周期继承上期的付费次数。
+        static_assert(DUserCounter::kWritable.size() == 4 &&
+                      DUserCounter::kColumns[DUserCounter::kWritable[0]].name == "period_id" &&
+                      DUserCounter::kColumns[DUserCounter::kWritable[1]].name == "reset_at" &&
+                      DUserCounter::kColumns[DUserCounter::kWritable[2]].name == "free_used" &&
+                      DUserCounter::kColumns[DUserCounter::kWritable[3]].name == "paid_used" &&
+                      DUserCounter::kColumns[DUserCounter::kKeys[0]].name == "user_id" &&
+                      DUserCounter::kColumns[DUserCounter::kKeys[1]].name == "counter_id" &&
+                      DUserCounter::kColumns[DUserCounter::kKeys[2]].name == "scope_id");
+        if (params.size() != 8 || params[0].IntVal() <= 0 || params[1].IntVal() <= 0 ||
+            params[2].IntVal() < 0 || params[3].IntVal() < 0 || shard <= 0 ||
+            params[6].IntVal() <= 0 || params[7].IntVal() < 0)
+            return Reject(L, "invalid_fields");
+        update = game::db::SqlTemplate(
+            "INSERT INTO d_user_counter (period_id, reset_at, free_used, paid_used, updated_at, user_id, counter_id, scope_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) AS incoming ON DUPLICATE KEY UPDATE "
+            "period_id = incoming.period_id, reset_at = incoming.reset_at, "
+            "free_used = incoming.free_used, paid_used = incoming.paid_used, updated_at = incoming.updated_at");
+    }
     lua_pushvalue(L, cb);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    auto callback = [weak = std::weak_ptr(engine->db_), engine, table, ref, save](game::db::DBResult r) {
+    auto callback = [weak = std::weak_ptr(engine->db_), engine, table, ref, save, upsert = item || counter || behavior](game::db::DBResult r) {
+        // MySQL 对更新既有行的 UPSERT 返回 2，实际只确认一条快照。
+        if (upsert && save && r.ok && r.affected_rows == 2) r.affected_rows = 1;
         if (!weak.expired()) engine->OnRecordResult(ref, save, r, *table);
     };
     const auto status = save
@@ -459,15 +512,14 @@ bool ReadArsenalList(lua_State* L, int index, std::vector<DUserArsenal>& out) {
 int LuaEngine::L_DbInsertUser(lua_State* L) {
     auto* engine = FromLua(L);
     if (!engine || !engine->db_) return Reject(L, "db_disabled");
-    if (lua_gettop(L) != 5 || !lua_istable(L, 1) || !lua_istable(L, 2) || !lua_istable(L, 3) ||
-        !lua_istable(L, 4) || !lua_isfunction(L, 5))
+    if (lua_gettop(L) != 4 || !lua_istable(L, 1) || !lua_istable(L, 2) ||
+        !lua_istable(L, 3) || !lua_isfunction(L, 4))
         return Reject(L, "invalid_argument");
     DUser row;
-    DUserWallet wallet;
     DUserFighter fighter;
     std::vector<DUserArsenal> arsenal;
-    if (!ReadNewRow(L, 1, row) || !ReadNewRow(L, 2, wallet) || !ReadNewRow(L, 3, fighter) ||
-        !ReadArsenalList(L, 4, arsenal)) {
+    if (!ReadNewRow(L, 1, row) || !ReadNewRow(L, 2, fighter) ||
+        !ReadArsenalList(L, 3, arsenal)) {
         return Reject(L, "invalid_fields");
     }
     if (row.account.empty() || row.server_id <= 0) return Reject(L, "invalid_argument");
@@ -475,12 +527,11 @@ int LuaEngine::L_DbInsertUser(lua_State* L) {
     if (next.error) return Reject(L, next.error);
 
     row.user_id = next.id;
-    wallet.user_id = next.id;
     fighter.user_id = next.id;
     for (auto& item : arsenal) item.user_id = next.id;
-    lua_pushvalue(L, 5);
+    lua_pushvalue(L, 4);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    const auto status = game::db::CreatePlayer(engine->db_->proxy, row, wallet, fighter, arsenal,
+    const auto status = game::db::CreatePlayer(engine->db_->proxy, row, fighter, arsenal,
         [weak = std::weak_ptr(engine->db_), engine, ref, row](game::db::DBResult r) {
             if (weak.expired()) return;
             if (r.ok && !engine->PublishUserBase(row)) r.ok = false;
@@ -500,6 +551,99 @@ int LuaEngine::L_DbInsertUser(lua_State* L) {
             engine->ProtectedCall(3, 0, "db_insert_user");
         });
     return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbLoadItems(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || !lua_isinteger(L, 1) || lua_tointeger(L, 1) <= 0 || !lua_isfunction(L, 2))
+        return Reject(L, "invalid_argument");
+    const auto uid = lua_tointeger(L, 1);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncQuery(uid,
+        "SELECT user_id, item_id, quantity, updated_at FROM d_user_item WHERE user_id = ? AND quantity <> 0", {uid},
+        [weak = std::weak_ptr(engine->db_), engine, ref, uid](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_createtable(state, 0, static_cast<int>(r.data.rows.size()));
+            for (size_t i = 0; r.ok && i < r.data.rows.size(); ++i) {
+                auto row = game::db::TableStore<DUserItem>::DecodeAt(r.data, i);
+                if (!row || row->user_id != uid || row->quantity <= 0) {
+                    r.ok = false;
+                    break;
+                }
+                lua_pushinteger(state, row->quantity);
+                lua_rawseti(state, -2, row->item_id);
+            }
+            if (!r.ok) {
+                lua_pop(state, 1);
+                lua_pushnil(state);
+            }
+            lua_pushboolean(state, r.ok);
+            lua_insert(state, -2);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_load_items");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+// 周期计数和行为进度均按角色一次性载入，按生成的列顺序解码。
+template<class Row>
+int LuaEngine::LoadProgressRows(lua_State* L, game::db::SqlTemplate query, const char* label) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || !lua_isinteger(L, 1) || lua_tointeger(L, 1) <= 0 || !lua_isfunction(L, 2))
+        return Reject(L, "invalid_argument");
+    const auto uid = lua_tointeger(L, 1);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncQuery(uid, std::move(query),
+        {uid, game::core::TimeUtil::NowSec()},
+        [weak = std::weak_ptr(engine->db_), engine, ref, uid, label](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_createtable(state, static_cast<int>(r.data.rows.size()), 0);
+            for (size_t i = 0; r.ok && i < r.data.rows.size(); ++i) {
+                auto row = game::db::TableStore<Row>::DecodeAt(r.data, i);
+                if (!row || row->user_id != uid) {
+                    r.ok = false;
+                    break;
+                }
+                lua_createtable(state, 0, Row::kColumns.size() - 1);
+                for (const auto& column : Row::kColumns) {
+                    if (column.name == "updated_at") continue;
+                    lua_pushinteger(state, column.Read(*row).IntVal());
+                    lua_setfield(state, -2, column.name.data());
+                }
+                lua_rawseti(state, -2, static_cast<lua_Integer>(i + 1));
+            }
+            if (!r.ok) {
+                lua_pop(state, 1);
+                lua_pushnil(state);
+            }
+            lua_pushboolean(state, r.ok);
+            lua_insert(state, -2);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, label);
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbLoadCounters(lua_State* L) {
+    return LoadProgressRows<DUserCounter>(L,
+        "SELECT user_id, counter_id, scope_id, period_id, reset_at, free_used, paid_used, updated_at "
+        "FROM d_user_counter WHERE user_id = ? AND reset_at > ?", "db_load_counters");
+}
+
+int LuaEngine::L_DbLoadBehaviors(lua_State* L) {
+    return LoadProgressRows<DUserBehavior>(L,
+        "SELECT user_id, rule_id, period_id, reset_at, progress, updated_at "
+        "FROM d_user_behavior WHERE user_id = ? AND (reset_at = 0 OR reset_at > ?)", "db_load_behaviors");
 }
 
 int LuaEngine::L_DbLoadArsenal(lua_State* L) {

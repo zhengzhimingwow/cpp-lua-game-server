@@ -1,8 +1,7 @@
 #pragma once
 
 #include "db/table_store.h"
-
-#include <utf8_validity.h>
+#include "core/utf8.h"
 
 #include <algorithm>
 #include <map>
@@ -67,7 +66,7 @@ public:
 
 private:
     static bool ValidText(const std::string& text, int max_chars) {
-        if (!utf8_range::IsStructurallyValid({text.data(), text.size()})) return false;
+        if (!core::ValidUtf8(text)) return false;
         return std::count_if(text.begin(), text.end(), [](unsigned char byte) {
             return (byte & 0xc0) != 0x80;
         }) <= max_chars;

@@ -13,6 +13,7 @@ function M.bind(order)
 end
 
 -- 业务读取只看已完成登录且仍绑定连接的实例。
+---@param key? PlayerModule
 function M.get(uid, key)
     local p = G.State.players[uid]
     if not p or not p.conn_id then return nil, "offline" end

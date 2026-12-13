@@ -29,9 +29,31 @@ int main(int argc, char** argv) {
     game::script::LuaEngine engine;
     if (argc == 2) {
         const std::string_view suite(argv[1]);
-        CHECK(suite == "--players" || suite == "--events" || suite == "--monitor");
+        CHECK(suite == "--players" || suite == "--events" || suite == "--monitor" ||
+              suite == "--items" || suite == "--counters" || suite == "--behavior");
         unsetenv("GAME_SERVER_IDS");
         CHECK(engine.Init(SCRIPT_DIR, "main.lua", nullptr, &timers));
+        if (suite == "--behavior") {
+            Run(engine.State(), "dofile('" TEST_SCRIPT_DIR "/test_player_behavior.lua')");
+            CHECK(engine.OnShutdown());
+            engine.Shutdown();
+            std::puts("=== ALL BEHAVIOR TESTS PASSED ===");
+            return 0;
+        }
+        if (suite == "--counters") {
+            Run(engine.State(), "dofile('" TEST_SCRIPT_DIR "/test_player_counters.lua')");
+            CHECK(engine.OnShutdown());
+            engine.Shutdown();
+            std::puts("=== ALL COUNTER TESTS PASSED ===");
+            return 0;
+        }
+        if (suite == "--items") {
+            Run(engine.State(), "dofile('" TEST_SCRIPT_DIR "/test_player_items.lua')");
+            CHECK(engine.OnShutdown());
+            engine.Shutdown();
+            std::puts("=== ALL ITEM TESTS PASSED ===");
+            return 0;
+        }
         if (suite == "--monitor") {
             auto* L = engine.State();
             engine.OnConnect(1, "test");

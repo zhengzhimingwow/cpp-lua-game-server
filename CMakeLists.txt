@@ -9,7 +9,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-find_package(Protobuf CONFIG REQUIRED)
+find_package(Protobuf CONFIG QUIET)
+if(NOT Protobuf_FOUND)
+    # 部分 Linux 发行版的开发包由 CMake 自带的 FindProtobuf 定位。
+    find_package(Protobuf MODULE REQUIRED)
+endif()
 find_package(Boost 1.74 CONFIG REQUIRED)
 
 # 编译告警配置
@@ -102,6 +106,13 @@ add_custom_command(
     COMMENT "Generating offline configuration from cfg_seed.sql"
     VERBATIM)
 
+# 编辑器和部署目录共用已签入的 Lua 枚举，clean 不删除源目录文件。
+add_custom_target(lua_enums
+    COMMAND "${Python3_EXECUTABLE}" -B tools/generate_config_seed.py sql/init.sql sql/cfg_seed.sql
+            scripts/config/enum_seed.lua --lua-enums
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    VERBATIM)
+
 # 客户端、内部 gRPC 和测试协议隔离。一次生成同组文件，修改 import 也会重建。
 function(generate_proto_library target root prefix)
     set(out "${GENERATED_DIR}/${target}")
@@ -156,6 +167,7 @@ add_library(game_base STATIC
     src/db/snapshot_table.cpp
     src/idgen/id_allocator.cpp
 )
+add_dependencies(game_base lua_enums)
 target_include_directories(game_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${GENERATED_DIR}")
 # MySQL 头文件按系统头处理，避免第三方头触发 -Wpedantic 告警
 target_include_directories(game_base SYSTEM PUBLIC "${MYSQL_INCLUDE_DIR}")
@@ -168,24 +180,30 @@ target_link_libraries(game_base PUBLIC lua54 client_proto "${MYSQL_CLIENT_LIB}" 
 add_executable(game_server src/main.cpp)
 target_link_libraries(game_server PRIVATE game_base)
 
+# 直接在构建目录启动时也能从 scripts/ 加载入口和热更清单。保留已有的自定义目录。
+if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/scripts" AND NOT IS_SYMLINK "${CMAKE_CURRENT_BINARY_DIR}/scripts")
+    file(RELATIVE_PATH script_dir "${CMAKE_CURRENT_BINARY_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts")
+    file(CREATE_LINK "${script_dir}" "${CMAKE_CURRENT_BINARY_DIR}/scripts" SYMBOLIC)
+endif()
+
 # ============================================================================
 # 5. 测试程序
 # ============================================================================
-add_executable(test_mysql_conn tests/test_mysql_conn.cpp)
-target_link_libraries(test_mysql_conn PRIVATE game_base)
-
-add_executable(test_db_proxy tests/test_db_proxy.cpp)
-target_link_libraries(test_db_proxy PRIVATE game_base)
-target_compile_definitions(test_db_proxy PRIVATE TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
-
-add_executable(test_persistence tests/test_persistence.cpp "${GENERATED_DIR}/db/test_tables.gen.h")
-target_link_libraries(test_persistence PRIVATE game_base)
-target_compile_definitions(test_persistence PRIVATE
-    SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
-    TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
-
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(test_mysql_conn tests/test_mysql_conn.cpp)
+    target_link_libraries(test_mysql_conn PRIVATE game_base)
+
+    add_executable(test_db_proxy tests/test_db_proxy.cpp)
+    target_link_libraries(test_db_proxy PRIVATE game_base)
+    target_compile_definitions(test_db_proxy PRIVATE TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+
+    add_executable(test_persistence tests/test_persistence.cpp "${GENERATED_DIR}/db/test_tables.gen.h")
+    target_link_libraries(test_persistence PRIVATE game_base)
+    target_compile_definitions(test_persistence PRIVATE
+        SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
+        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+
     add_executable(test_config_table tests/test_config_table.cpp)
     target_link_libraries(test_config_table PRIVATE game_base)
     add_test(NAME config_table COMMAND test_config_table)
@@ -213,6 +231,9 @@ if(BUILD_TESTING)
     add_test(NAME module_manager COMMAND test_module_manager)
     add_test(NAME lua_event COMMAND test_module_manager --events)
     add_test(NAME player_modules COMMAND test_module_manager --players)
+    add_test(NAME player_items COMMAND test_module_manager --items)
+    add_test(NAME player_counters COMMAND test_module_manager --counters)
+    add_test(NAME player_behavior COMMAND test_module_manager --behavior)
     add_test(NAME monitor COMMAND test_module_manager --monitor)
     add_test(NAME module_lifecycle
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_module_lifecycle.py"

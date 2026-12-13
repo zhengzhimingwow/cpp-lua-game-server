@@ -1,7 +1,21 @@
 -- 脚本热更先构建独立候选表。配置数据热更始终写入业务持有的已发布根表。
+local Enum = require("common.enum")
+local seed = require("config.enum_seed")
+local enums = require("config.enums")
+local ResetType, BehaviorMode, RewardID = enums.ResetType, enums.BehaviorMode, enums.RewardID
 local M = {}
+local root = package.loaded["config.brawl_cfg"] or M
+
+-- 只捕获配置根表。失败的候选版本不能改变业务已持有的枚举。
+---@type ItemID
+M.ItemID = Enum.readonly("ItemID", function() return root.ENUMS.ItemID end)
+---@type CounterID
+M.CounterID = Enum.readonly("CounterID", function() return root.ENUMS.CounterID end)
+---@type BehaviorType
+M.BehaviorType = Enum.readonly("BehaviorType", function() return root.ENUMS.BehaviorType end)
 
 local CONST = {
+    TUANTUAN_ID = 7, -- 创角、关卡和陪练统一使用小象团团
     MAX_LEVEL = 30,
     STAMINA_MAX = 100,
     STAMINA_RECOVER_SEC = 360, -- 每 6 分钟回复 1 点
@@ -170,19 +184,256 @@ local function keep_published_ids(old, new, name)
     end
 end
 
+-- 种子里已使用的符号及热加符号都不能改名或换号。
+local function enum_values(name, rows)
+    local values = name == "CounterID" and {NONE = seed.CounterID.NONE} or {}
+    for id, row in pairs(rows) do
+        local code = text(row, ("%s[%d]"):format(name, id), "code", 48)
+        if not code:match("^[A-Z][A-Z0-9_]*$") then error(name .. " invalid code " .. code, 0) end
+        if values[code] then error(name .. " duplicate code " .. code, 0) end
+        values[code] = id
+    end
+    local previous = root.ENUMS and root.ENUMS[name] or seed[name]
+    for code, id in pairs(previous) do
+        if values[code] ~= id then error(name .. "." .. code .. " expected ID " .. id, 0) end
+    end
+    return values
+end
+
+local function item_config(raw)
+    local show_zero = {}
+    local items = index(raw, "s_item", "item_id", 1, INT_MAX, function(row, path)
+        text(row, path, "name", 32)
+        integer(row, path, "max_count", 1, math.maxinteger)
+        if integer(row, path, "show_zero", 0, 1) == 1 then
+            show_zero[#show_zero + 1] = row.item_id
+        end
+    end)
+    local rewards, seen = {}, {}
+    if type(raw.s_reward) ~= "table" then error("s_reward missing table", 0) end
+    local count = 0
+    for i, row in pairs(raw.s_reward) do
+        if math.type(i) ~= "integer" or i < 1 or type(row) ~= "table" then error("s_reward invalid row", 0) end
+        count = count + 1
+        local id = integer(row, "s_reward", "reward_id", 1)
+        local path = ("s_reward[%d]"):format(id)
+        local item = integer(row, path, "item_id", 1)
+        if not items[item] then error(path .. " unknown item " .. item, 0) end
+        local quantity = integer(row, path, "quantity", 1, items[item].max_count)
+        if not rewards[id] then rewards[id], seen[id] = {}, {} end
+        if seen[id][item] then error(path .. " duplicate item " .. item, 0) end
+        seen[id][item] = quantity
+        table.insert(rewards[id], {item_id = item, quantity = quantity})
+    end
+    for i = 1, count do
+        if not raw.s_reward[i] then error("s_reward missing row", 0) end
+    end
+    for _, id in pairs(RewardID) do require_ids(rewards, "s_reward", id) end
+    -- 首通额外奖励与胜利奖励一起合并，先排除有符号整数溢出。
+    for item, amount in pairs(seen[RewardID.FIRST_CLEAR]) do
+        if amount > math.maxinteger - (seen[RewardID.WIN][item] or 0) then error("s_reward first clear overflow", 0) end
+    end
+    return items, rewards, show_zero
+end
+
+local function validate_reset(row, path, minimum)
+    integer(row, path, "reset_type", minimum, ResetType.PERIOD)
+    local timed = row.reset_type == ResetType.DAILY or row.reset_type == ResetType.WEEKLY
+    integer(row, path, "reset_sec", 0, timed and 86399 or 0)
+    if row.reset_type == ResetType.WEEKLY then
+        integer(row, path, "weekday", 1, 7)
+    else
+        integer(row, path, "weekday", 0, 0)
+    end
+end
+
+local function schedules(raw, name, key)
+    local periods = raw[name]
+    if type(periods) ~= "table" then error(name .. " missing table", 0) end
+    local result, count = {}, 0
+    for i, row in pairs(periods) do
+        if math.type(i) ~= "integer" or i < 1 or type(row) ~= "table" then error(name .. " invalid row", 0) end
+        count = count + 1
+        local id = integer(row, name, key, 1)
+        local path = ("%s[%d]"):format(name, id)
+        local period = integer(row, path, "period_id", 1, math.maxinteger)
+        local start = integer(row, path, "start_at", 1, math.maxinteger - 1)
+        local finish = integer(row, path, "end_at", start + 1, math.maxinteger)
+        result[id] = result[id] or {}
+        table.insert(result[id], {period_id = period, start_at = start, end_at = finish})
+    end
+    for i = 1, count do
+        if not periods[i] then error(name .. " missing row", 0) end
+    end
+    for id, windows in pairs(result) do
+        local path = ("%s[%d]"):format(name, id)
+        table.sort(windows, function(x, y) return x.start_at < y.start_at end)
+        local seen, last = {}, 0
+        for _, window in ipairs(windows) do
+            if seen[window.period_id] then error(path .. " duplicate period", 0) end
+            if window.start_at < last then error(path .. " overlapping periods", 0) end
+            seen[window.period_id], last = true, window.end_at
+        end
+    end
+    return result
+end
+
+local function counter_config(raw, items, previous)
+    local counters = index(raw, "s_counter", "counter_id", 1, INT_MAX, function(row, path)
+        text(row, path, "name", 32)
+        integer(row, path, "scoped", 0, 1)
+        validate_reset(row, path, ResetType.DAILY)
+        integer(row, path, "free_limit")
+        integer(row, path, "paid_limit")
+        integer(row, path, "cost_item")
+        integer(row, path, "cost_qty", 0, math.maxinteger)
+        if row.paid_limit == 0 then
+            if row.cost_item ~= 0 or row.cost_qty ~= 0 then error(path .. " unexpected price", 0) end
+        else
+            local item = items[row.cost_item]
+            if not item or row.cost_qty < 1 or row.cost_qty > item.max_count then
+                error(path .. " invalid price", 0)
+            end
+        end
+        local old = previous and previous[row.counter_id]
+        if old and old.scoped ~= row.scoped then error(path .. " cannot change scope", 0) end
+    end)
+    keep_published_ids(previous, counters, "s_counter")
+    local CounterID = seed.CounterID
+    require_ids(counters, "s_counter", CounterID.PVE)
+    require_ids(counters, "s_counter", CounterID.PVP_TARGET)
+    if counters[CounterID.PVE].scoped ~= 1 or counters[CounterID.PVP_TARGET].scoped ~= 1 or
+        counters[CounterID.PVP_TARGET].paid_limit ~= 0 then
+        error("s_counter invalid battle scope or PvP price", 0)
+    end
+    local windows = schedules(raw, "s_counter_period", "counter_id")
+    for id, rows in pairs(windows) do
+        local rule = counters[id]
+        if not rule or rule.reset_type ~= ResetType.PERIOD then error("s_counter_period invalid counter " .. id, 0) end
+        rule.periods = rows
+    end
+    for id, rule in pairs(counters) do
+        if rule.reset_type == ResetType.PERIOD and not rule.periods then
+            error(("s_counter_period[%d] missing periods"):format(id), 0)
+        end
+    end
+    return counters
+end
+
+-- 条件在发布时编译，不执行配置中的 Lua 代码。行为上报只遍历该类型的规则。
+local comparisons = {
+    ["="] = function(a, b) return a == b end,
+    ["!="] = function(a, b) return a ~= b end,
+    [">"] = function(a, b) return a > b end,
+    [">="] = function(a, b) return a >= b end,
+    ["<"] = function(a, b) return a < b end,
+    ["<="] = function(a, b) return a <= b end,
+}
+
+local function parse_filters(source, fields, path)
+    local conditions = {}
+    if source == "" then return conditions end
+    for part in (source .. ","):gmatch("([^,]*),") do
+        local key, op, value = part:match("^%s*([%a_][%w_]*)%s*([!=<>]+)%s*(.-)%s*$")
+        local kind = fields[key]
+        if not kind or not comparisons[op] or value == "" or
+            (kind ~= "int" and op ~= "=" and op ~= "!=") then
+            error(path .. " invalid filter " .. part, 0)
+        end
+        if type(kind) == "table" then
+            local id = kind.values[value]
+            if not id then error(path .. " invalid enum " .. part, 0) end
+            value = id
+        elseif kind == "int" then
+            value = value:match("^%d+$") and tonumber(value)
+            if math.type(value) ~= "integer" then error(path .. " invalid integer " .. part, 0) end
+        elseif kind == "bool" then
+            if value ~= "true" and value ~= "false" then error(path .. " invalid boolean " .. part, 0) end
+            value = value == "true"
+        end
+        conditions[#conditions + 1] = {field = key, compare = comparisons[op], value = value}
+    end
+    return conditions
+end
+
+local function behavior_config(raw, active, values)
+    local previous = active.BEHAVIOR_RULES
+    local field_types = {int = "int", str = "str", bool = "bool"}
+    for name, members in pairs(values) do
+        field_types[name] = {values = members, names = Enum.reverse(members)}
+    end
+    local types = index(raw, "s_behavior_type", "type_id", 1, INT_MAX, function(row, path)
+        row.schema, row.rules = {}, {}
+        if text(row, path, "fields", 256, true) ~= "" then
+            for part in (row.fields .. ","):gmatch("([^,]*),") do
+                local field, kind = part:match("^%s*([%a_][%w_]*):(%a+)%s*$")
+                if not field or #field > 32 or row.schema[field] or
+                    not field_types[kind] then
+                    error(path .. " invalid field " .. part, 0)
+                end
+                row.schema[field] = field_types[kind]
+            end
+        end
+    end)
+    values.BehaviorType = enum_values("BehaviorType", types)
+    -- 已接入的埋点在热更前后仍使用同一份参数约定。
+    for id, old in pairs(active.BEHAVIOR_TYPES or {}) do
+        if old.fields ~= types[id].fields then
+            error("s_behavior_type changed schema " .. old.code, 0)
+        end
+    end
+    local windows = schedules(raw, "s_behavior_period", "schedule_id")
+    local rules = index(raw, "s_behavior_rule", "rule_id", 1, INT_MAX, function(row, path)
+        text(row, path, "name", 64)
+        local action = types[integer(row, path, "type_id", 1)]
+        if not action then error(path .. " unknown behavior type", 0) end
+        integer(row, path, "enabled", 0, 1)
+        integer(row, path, "target", 0, math.maxinteger)
+        validate_reset(row, path, ResetType.PERMANENT)
+        if row.reset_type == ResetType.PERIOD then
+            row.periods = windows[integer(row, path, "schedule_id", 1)]
+            if not row.periods then error(path .. " unknown schedule", 0) end
+        else
+            integer(row, path, "schedule_id", 0, 0)
+        end
+        if row.mode == BehaviorMode.COUNT then
+            if row.value_field ~= "" then error(path .. " count requires empty value_field", 0) end
+        elseif row.mode == BehaviorMode.SUM or row.mode == BehaviorMode.MAX then
+            if action.schema[row.value_field] ~= "int" then error(path .. " invalid value_field", 0) end
+        else
+            error(path .. " invalid mode", 0)
+        end
+        row.conditions = parse_filters(text(row, path, "filters", 256, true), action.schema, path)
+        -- 进度由规则号标识，热更不能把另一种行为累计到原先的记录上。
+        local old = previous and previous[row.rule_id]
+        if old then
+            for _, key in ipairs({"type_id", "mode", "value_field", "filters", "reset_type",
+                                  "reset_sec", "weekday", "schedule_id"}) do
+                if old[key] ~= row[key] then error(path .. " changed " .. key .. ", use a new rule_id", 0) end
+            end
+        end
+        if row.enabled == 1 then table.insert(action.rules, row) end
+    end)
+    keep_published_ids(previous, rules, "s_behavior_rule")
+    for _, action in pairs(types) do
+        table.sort(action.rules, function(a, b) return a.rule_id < b.rule_id end)
+    end
+    return types, rules
+end
+
 local function publish(target, raw)
     if type(raw) ~= "table" then error("expected config tables", 0) end
-    local species = index(raw, "s_species", "species_id", 1, 6, validate_species)
+    local species = index(raw, "s_species", "species_id", CONST.TUANTUAN_ID, CONST.TUANTUAN_ID, validate_species)
     local levels = index(raw, "s_level_exp", "level", 1, CONST.MAX_LEVEL, validate_level)
     local weapons = index(raw, "s_weapon", "weapon_id", 1001, 1999, validate_weapon)
     local skills = index(raw, "s_skill", "skill_id", 2001, 2999, validate_skill)
-    require_ids(species, "s_species", 1, 6)
+    require_ids(species, "s_species", CONST.TUANTUAN_ID)
     require_ids(levels, "s_level_exp", 1, CONST.MAX_LEVEL)
     require_ids(weapons, "s_weapon", CONST.INIT_WEAPON_ID)
     require_ids(weapons, "s_weapon", 1004)
     require_ids(skills, "s_skill", 2003)
     require_ids(skills, "s_skill", 2005)
-    local active = package.loaded["config.brawl_cfg"] or target
+    local active = root
     keep_published_ids(active.WEAPONS, weapons, "s_weapon")
     keep_published_ids(active.SKILLS, skills, "s_skill")
     -- PvP 机器人从正权重武器中抽取附加武器。
@@ -194,8 +445,7 @@ local function publish(target, raw)
 
     local stages = index(raw, "s_pve_stage", "stage_id", 1, 10, function(row, path)
         text(row, path, "boss_name", 32)
-        -- 物种和等级已检查为从 1 开始的连续主键。
-        integer(row, path, "boss_species_id", 1, #species)
+        integer(row, path, "boss_species_id", CONST.TUANTUAN_ID, CONST.TUANTUAN_ID)
         integer(row, path, "boss_level", 1, #levels)
         for _, field in ipairs({"boss_hp", "boss_str", "boss_agi", "boss_spd"}) do
             integer(row, path, field, 1)
@@ -207,10 +457,24 @@ local function publish(target, raw)
         row.skills = parse_ids(row, path, "skill_csv", skills)
     end)
     require_ids(stages, "s_pve_stage", 1, 10)
+    local items, rewards, show_zero = item_config(raw)
+    keep_published_ids(active.ITEMS, items, "s_item")
+    local counters = counter_config(raw, items, active.COUNTERS)
+    local values = {
+        ItemID = enum_values("ItemID", items),
+        CounterID = enum_values("CounterID", counters),
+        ItemDirection = enums.ItemDirection,
+        ItemReason = enums.ItemReason,
+    }
+    local types, rules = behavior_config(raw, active, values)
 
     -- 所有检查和转换已完成，切换期间不让出主线程，已 require 的模块沿用同一个根表。
     target.SPECIES, target.LEVEL_EXP, target.WEAPONS = species, levels, weapons
     target.SKILLS, target.PVE_STAGES = skills, stages
+    target.ITEMS, target.REWARDS, target.SHOW_ZERO = items, rewards, show_zero
+    target.COUNTERS = counters
+    target.ENUMS = values
+    target.BEHAVIOR_TYPES, target.BEHAVIOR_RULES = types, rules
     return true
 end
 

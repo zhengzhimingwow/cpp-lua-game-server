@@ -1,12 +1,12 @@
-// ============================================================================
-// GPU 加速战斗导演 v2（BattleDirector）
-// 驱动双侧 7 关节 FighterRig 骨骼动画机：
-// 蹦跳冲锋 -> 蓄力 -> 真挥拳/举臂劈砍/连拳 -> 命中顿帧/冲击波 -> 受击击退扬尘 -> 跳回
-// ============================================================================
-
+// 双方使用同一套团团骨骼，按服务端战报逐条播放。
 import { ACTION, FLAG, WEAPONS, SKILLS } from "./game_data.js";
 import { weaponSVG } from "./svg_art.js";
-import { FighterRig } from "./rig_animator.js";
+import { Flight } from "./tuantuan/flight.js";
+import { moves } from "./tuantuan/prop_motion.js";
+import { burst } from "./tuantuan/bursts.js";
+import { FighterRig } from "./tuantuan/fighter.js";
+import { createMeadow } from "./tuantuan/meadow.js";
+import { escapeHtml } from "./web.js";
 import { sfx } from "./sfx.js";
 
 export class BattleDirector {
@@ -15,10 +15,23 @@ export class BattleDirector {
     this.speed = 1;
     this.skipRequested = false;
     this.running = false;
+    this.trailTimers = [];
     this.rigL = new FighterRig(dom.bodyL, dom.shadowL, 1);
     this.rigR = new FighterRig(dom.bodyR, dom.shadowR, 2);
     this.rigL.skipCheck = () => this.skipRequested;
     this.rigR.skipCheck = () => this.skipRequested;
+  }
+
+  destroy() {
+    this.requestSkip();
+    this.rigL.destroy();
+    this.rigR.destroy();
+    this.flight?.dispose();
+    this.dom.fxLayer.replaceChildren();
+    clearTimeout(this.bannerTimer);
+    this.dom.banner.classList.remove("show");
+    this.dom.stage.classList.remove("dim-stage", "shake-light", "shake-heavy");
+    this.trailTimers.forEach(id => clearTimeout(id));
   }
 
   setSpeed(mult) {
@@ -31,26 +44,37 @@ export class BattleDirector {
     this.skipRequested = true;
   }
 
-  sleep(ms) {
-    if (this.skipRequested) return Promise.resolve();
-    const actual = Math.max(12, Math.round(ms / this.speed));
-    return new Promise((resolve) => {
-      const id = setTimeout(resolve, actual);
-      const poll = setInterval(() => {
-        if (this.skipRequested) {
-          clearTimeout(id);
-          clearInterval(poll);
-          resolve();
-        }
-      }, 25);
-      setTimeout(() => clearInterval(poll), actual + 30);
-    });
+  async sleep(ms) {
+    let last = performance.now();
+    while (!this.skipRequested && ms > 0) {
+      const now = await new Promise(requestAnimationFrame);
+      ms -= Math.max(0, now - last) * this.speed;
+      last = now;
+    }
   }
 
-  meleeDistance() {
-    const w = this.dom.stage.clientWidth || 780;
-    // 精准对齐猫爪武器落点，保证挥拳与劈砍尖端恰好砸到对手脑门
-    return Math.max(125, Math.round(w * 0.57 - 115));
+  meleeDistance(reach = .49) {
+    // 舞台两侧锚点相距 55%。扣去拳头/道具伸展长度和对手身体半径。
+    return Math.max(0, this.dom.stage.clientWidth * .55 - this.dom.bodyL.clientWidth * reach);
+  }
+
+  // 从骨骼投影到舞台像素坐标，自动计入左右镜像、跳跃和移动端的缩放。
+  point(side, joint) {
+    const rig = side === 1 ? this.rigL : this.rigR;
+    let p = {x:.5, y:.5};
+    if (rig.actor) {
+      if (typeof joint === "string") p = rig.actor.point(joint);
+      else {
+        const v = joint.clone().project(rig.actor.camera);
+        p = {x:(1+v.x)/2, y:(1-v.y)/2};
+      }
+    }
+    const rect = (rig.actor?.gl.domElement ?? rig.body).getBoundingClientRect();
+    const stage = this.dom.stage.getBoundingClientRect();
+    return {
+      x: rect.left - stage.left + rect.width * (side === 1 ? p.x : 1 - p.x),
+      y: rect.top - stage.top + rect.height * p.y,
+    };
   }
 
   updateHp(side, hp, hpMax) {
@@ -59,7 +83,8 @@ export class BattleDirector {
     const trail = side === 1 ? this.dom.hpTrailL : this.dom.hpTrailR;
     const txt = side === 1 ? this.dom.hpTxtL : this.dom.hpTxtR;
     bar.style.width = `${pct}%`;
-    setTimeout(() => { trail.style.width = `${pct}%`; }, Math.round(240 / this.speed));
+    clearTimeout(this.trailTimers[side]);
+    this.trailTimers[side] = setTimeout(() => { trail.style.width = `${pct}%`; }, 240 / this.speed);
     txt.textContent = `${hp} / ${hpMax}`;
   }
 
@@ -76,52 +101,41 @@ export class BattleDirector {
   spawnDust(side, offsetX = 0) {
     const div = document.createElement("div");
     div.className = "dust-fx";
-    const basePct = side === 1 ? 20 : 80;
+    const basePct = side === 1 ? 22.5 : 77.5;
     div.style.left = `calc(${basePct}% + ${offsetX}px)`;
     div.style.bottom = "36px";
     this.dom.fxLayer.appendChild(div);
     setTimeout(() => div.remove(), 460);
   }
 
-  spawnImpact(side, isCrit, isPunch = false, atkSide = 1) {
-    // 1. 160° 国潮水墨弧光刀光（武器挥砍时刷出凌厉大月牙拖尾！）
-    if (!isPunch) {
-      const arc = document.createElement("div");
-      arc.className = `guochao-arc ${isCrit ? "crit" : ""}`;
-      arc.style.left = side === 1 ? "26%" : "74%";
-      arc.style.top = "48%";
-      arc.style.setProperty("--arc-dir", atkSide === 1 ? "1" : "-1");
-      arc.innerHTML = `<svg viewBox="0 0 140 140">
-        <defs>
-          <linearGradient id="slashGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stop-color="${isCrit ? "#ff2a55" : "#ffd166"}" stop-opacity="0"/>
-            <stop offset="55%" stop-color="${isCrit ? "#ff9f1c" : "#fff3b0"}" stop-opacity="0.95"/>
-            <stop offset="100%" stop-color="#ffffff" stop-opacity="1"/>
-          </linearGradient>
-        </defs>
-        <path d="M26,18 Q120,24 114,122 Q94,54 26,18 Z" fill="url(#slashGrad)" stroke="#1e1b18" stroke-width="2.5"/>
-      </svg>`;
-      this.dom.fxLayer.appendChild(arc);
-      setTimeout(() => arc.remove(), 340);
-    }
-
-    // 2. 打击冲击光环
+  spawnImpact(side, isCrit, id, atkSide) {
+    const atk = atkSide === 1 ? this.rigL : this.rigR;
+    const target = this.point(side,"Chest");
+    const size = atk.body.clientWidth;
+    const point = id && atk.actor?.props.id === id
+      ? this.point(atkSide, atk.actor.props.contact())
+      : {x:target.x-atk.dir*size*.11,y:target.y};
+    const left = `${point.x}px`, top = `${point.y}px`;
     const ring = document.createElement("div");
-    ring.className = `impact-ring ${isCrit ? "crit" : ""} ${isPunch ? "punch" : ""}`;
-    ring.style.left = side === 1 ? "25%" : "75%";
-    ring.style.top = "50%";
+    ring.className = `impact-ring ${isCrit ? "crit" : ""} ${id ? "" : "punch"}`;
+    ring.style.left = left;
+    ring.style.top = top;
     this.dom.fxLayer.appendChild(ring);
     setTimeout(() => ring.remove(), 360);
 
-    // 3. 漫画飞溅火星粒子
+    if (id) {
+      burst(this.dom.fxLayer,id,point.x,point.y,size/280,atk.dir,this.speed);
+      return;
+    }
+    // 徒手攻击的火星。
     const count = isCrit ? 8 : 5;
     for (let k = 0; k < count; k++) {
       const sp = document.createElement("div");
       sp.className = `spark-fx ${isCrit ? "crit" : ""}`;
       const ang = (Math.PI * 2 * k) / count + (Math.random() - 0.5) * 0.4;
       const dist = (isCrit ? 62 : 40) + Math.random() * 24;
-      sp.style.left = side === 1 ? "25%" : "75%";
-      sp.style.top = "50%";
+      sp.style.left = left;
+      sp.style.top = top;
       sp.style.setProperty("--sx", `${Math.round(Math.cos(ang) * dist)}px`);
       sp.style.setProperty("--sy", `${Math.round(Math.sin(ang) * dist)}px`);
       this.dom.fxLayer.appendChild(sp);
@@ -129,11 +143,14 @@ export class BattleDirector {
     }
   }
 
-  spawnDrawGlint(side) {
+  spawnDrawGlint(side, id) {
     const g = document.createElement("div");
     g.className = "draw-glint";
-    g.style.left = side === 1 ? "23%" : "77%";
-    g.style.top = "44%";
+    const joint = ["Nose", "Puff"].includes(moves[id].clip) ? "Tip" : "HandR";
+    const hand = this.point(side,joint);
+    g.style.left = `${hand.x}px`;
+    g.style.top = `${hand.y}px`;
+    g.style.color = moves[id].accent;
     g.textContent = "✦";
     this.dom.fxLayer.appendChild(g);
     setTimeout(() => g.remove(), 360);
@@ -143,7 +160,8 @@ export class BattleDirector {
     const el = this.dom.banner;
     el.textContent = text;
     el.className = `stage-banner show ${tone}`;
-    setTimeout(() => el.classList.remove("show"), Math.round(1350 / this.speed));
+    clearTimeout(this.bannerTimer);
+    this.bannerTimer = setTimeout(() => el.classList.remove("show"), Math.round(1350 / this.speed));
   }
 
   shakeStage(heavy = false) {
@@ -153,43 +171,58 @@ export class BattleDirector {
     st.classList.add(heavy ? "shake-heavy" : "shake-light");
   }
 
-  async flyProjectile(fromSide, weaponId, boomerangSelf = false) {
-    const el = document.createElement("div");
-    el.className = "proj-fx";
-    el.innerHTML = weaponSVG(weaponId);
-    const startX = fromSide === 1 ? 24 : 76;
-    const endX = boomerangSelf ? startX : (fromSide === 1 ? 74 : 26);
-    const midX = boomerangSelf ? (fromSide === 1 ? 54 : 46) : 50;
-    el.style.left = `${startX}%`;
-    el.style.top = "44%";
-    this.dom.fxLayer.appendChild(el);
-
-    const steps = 18;
-    const dur = Math.max(120, Math.round(480 / this.speed));
-    for (let i = 1; i <= steps; i++) {
-      if (this.skipRequested) break;
-      const t = i / steps;
-      const omt = 1 - t;
-      const x = omt * omt * startX + 2 * omt * t * midX + t * t * endX;
-      const y = omt * omt * 44 + 2 * omt * t * 12 + t * t * 48;
-      const rot = t * 720 * (fromSide === 1 ? 1 : -1);
-      el.style.left = `${x}%`;
-      el.style.top = `${y}%`;
-      el.style.transform = `translate(-50%, -50%) rotate(${rot}deg) scale(${1 + Math.sin(t * Math.PI) * 0.35})`;
-      await new Promise((r) => setTimeout(r, dur / steps));
+  async flyProjectile(fromSide, id, kind = "throw") {
+    if (this.skipRequested) return;
+    const rig = fromSide === 1 ? this.rigL : this.rigR;
+    const spec = kind === "throw" ? rig.motion : moves[id];
+    const release = kind === "throw" ? rig.actor?.props.release() : null;
+    const start = this.point(fromSide, release?.center ?? "HandR");
+    const size = rig.body.clientWidth;
+    const disarm = kind === "disarm";
+    const end = disarm
+      ? {x:start.x - rig.dir*size*.69, y:start.y - size*.15}
+      : this.point(3-fromSide, "Chest");
+    if (kind === "throw") {
+      // 当帧撤下手持模型，保留质心和旋转交给飞行画布。
+      rig.setWeapon(0);
+      rig.draw(rig.clip,rig.pose);
+    }
+    if (kind !== "steal" && !disarm) end.x -= rig.dir*size*.11;
+    const layer = this.dom.fxLayer;
+    let el;
+    if (rig.actor) {
+      if (!this.flight) {
+        const canvas = document.createElement("canvas");
+        canvas.className = "proj-fx";
+        this.flight = new Flight(canvas);
+      }
+      el = this.flight.gl.domElement;
+      layer.appendChild(el);
+      this.flight.launch(id,release,spec?.turns ?? 1.5,size,rig.dir);
+    } else {
+      el = document.createElement("div");
+      el.className = "proj-fx";
+      el.innerHTML = weaponSVG(id);
+      layer.appendChild(el);
+    }
+    const ms = disarm ? 375 : spec?.flight ?? 480;
+    const lift = Math.max(24, Math.min(size*.33,start.y-80));
+    let last = performance.now(), elapsed = 0;
+    while (!this.skipRequested) {
+      const t = Math.min(1,elapsed/ms);
+      const x = (1-t)*start.x + t*end.x;
+      const y = (1-t)*start.y + t*end.y - 4*t*(1-t)*lift;
+      el.style.left = `${x}px`;
+      el.style.top = `${y}px`;
+      el.style.opacity = disarm ? 1-t*t : 1;
+      if (rig.actor) this.flight.draw(t);
+      else el.style.transform = `translate(-50%,-50%) rotate(${t*540*rig.dir}deg)`;
+      if (t === 1) break;
+      const now = await new Promise(requestAnimationFrame);
+      elapsed += Math.max(0,now-last)*this.speed;
+      last = now;
     }
     el.remove();
-  }
-
-  spawnDisarmFly(victimSide, weaponId) {
-    const el = document.createElement("div");
-    el.className = "disarm-fx";
-    el.innerHTML = weaponSVG(weaponId);
-    el.style.left = victimSide === 1 ? "24%" : "76%";
-    el.style.top = "44%";
-    el.style.setProperty("--fly-x", victimSide === 1 ? "-170px" : "170px");
-    this.dom.fxLayer.appendChild(el);
-    setTimeout(() => el.remove(), 700);
   }
 
   appendLog(round, html) {
@@ -216,6 +249,8 @@ export class BattleDirector {
   }
 
   formatEventText(ev, attackerName, defenderName) {
+    attackerName = escapeHtml(attackerName);
+    defenderName = escapeHtml(defenderName);
     const actor = ev.actor_side === 1 ? `<b>${attackerName}</b>` : `<b class="enemy-name">${defenderName}</b>`;
     const target = ev.actor_side === 1 ? `<b class="enemy-name">${defenderName}</b>` : `<b>${attackerName}</b>`;
     const w = WEAPONS[ev.ref_id];
@@ -258,7 +293,9 @@ export class BattleDirector {
   }
 
   // 结算单次命中视觉/音效/受击击退
-  async resolveHitFeedback(ev, atkSide, defSide, atkRig, defRig, a, d, isHeavy) {
+  async resolveHitFeedback(ev, atkSide, defSide, defRig, a, d, isHeavy) {
+    if (this.skipRequested) return;
+    this.appendLog(ev.round, this.formatEventText(ev, a.name, d.name));
     const isMiss = (ev.flags & FLAG.MISS) !== 0;
     const isCrit = (ev.flags & FLAG.CRIT) !== 0;
     const wcfg = WEAPONS[ev.ref_id];
@@ -271,13 +308,13 @@ export class BattleDirector {
       return;
     }
 
-    if (isCrit) sfx.play("crit");
-    else if (wcfg && wcfg.sfx) sfx.play(wcfg.sfx);
+    if (wcfg) sfx.playProp(wcfg.id, isCrit);
+    else if (isCrit) sfx.play("crit");
     else if (skcfg) sfx.play("skill");
     else sfx.play("hit");
 
     const heavyHit = isCrit || isHeavy || ev.action_type === ACTION.THROW_WEAPON;
-    this.spawnImpact(defSide, heavyHit, !wcfg, atkSide);
+    this.spawnImpact(defSide, heavyHit, wcfg?.id, atkSide);
     this.shakeStage(heavyHit);
 
     const defEl = defSide === 1 ? this.dom.fighterL : this.dom.fighterR;
@@ -287,8 +324,9 @@ export class BattleDirector {
     this.spawnFloat(defSide, isCrit ? `暴击 -${ev.damage}!` : `-${ev.damage}`, isCrit ? "crit" : "dmg");
     if (ev.heal > 0) this.spawnFloat(atkSide, `+${ev.heal}`, "heal");
 
+    let disarm;
     if ((ev.flags & FLAG.DISARMED) && ev.extra_ref_id > 0) {
-      this.spawnDisarmFly(defSide, ev.extra_ref_id);
+      disarm = this.flyProjectile(defSide, ev.extra_ref_id, "disarm");
       this.spawnFloat(defSide, "武器被打飞!", "status");
     }
     if (ev.flags & FLAG.STUN) this.setStatusBadge(defSide, "stun", true);
@@ -299,14 +337,11 @@ export class BattleDirector {
     this.updateHp(1, ev.attacker_hp_after, a.hp_max);
     this.updateHp(2, ev.defender_hp_after, d.hp_max);
 
-    // 命中顿帧（攻击方保持劈砍/直拳末端姿势，受击方同步击退滑行扬尘）
-    const knockPromise = defRig.hitKnockback(heavyHit, () => this.spawnDust(defSide, 0));
-    await this.sleep(heavyHit ? 160 : 120);
-    await knockPromise;
+    await Promise.all([disarm, defRig.hitKnockback(heavyHit, dx => this.spawnDust(defSide, dx))]);
 
     const defHp = defSide === 1 ? ev.attacker_hp_after : ev.defender_hp_after;
-    defRig.setFace(defHp <= 0 ? "ko" : "idle");
-    defRig.setIdle(defHp > 0);
+    if (defHp <= 0) defRig.playKO();
+    else defRig.setIdle(true);
   }
 
   async play(replay) {
@@ -316,6 +351,7 @@ export class BattleDirector {
     const a = replay.attacker;
     const d = replay.defender;
 
+    this.dom.stage.classList.remove("settled");
     this.dom.nameL.textContent = `${a.name} Lv.${a.level}`;
     this.dom.nameR.textContent = `${d.name} Lv.${d.level}`;
     this.dom.roundTag.textContent = "开战！";
@@ -327,8 +363,14 @@ export class BattleDirector {
 
     this.rigL.speed = this.speed;
     this.rigR.speed = this.speed;
-    this.rigL.mount(a.species_id);
-    this.rigR.mount(d.species_id);
+    const stage = this.dom.stage;
+    if (!stage.querySelector(".stage-meadow")) {
+      const meadow = createMeadow(stage.clientWidth / stage.clientHeight);
+      meadow.className = "stage-meadow";
+      meadow.setAttribute("aria-hidden", "true");
+      stage.prepend(meadow);
+    }
+    await Promise.all([this.rigL.mount(), this.rigR.mount()]);
 
     this.updateHp(1, a.hp_max, a.hp_max);
     this.updateHp(2, d.hp_max, d.hp_max);
@@ -373,8 +415,8 @@ export class BattleDirector {
         this.updateHp(2, ev.defender_hp_after, d.hp_max);
         await atkRig.hitKnockback(false);
         const hp = atkSide === 1 ? ev.attacker_hp_after : ev.defender_hp_after;
-        atkRig.setFace(hp <= 0 ? "ko" : "idle");
-        atkRig.setIdle(hp > 0);
+        if (hp <= 0) atkRig.playKO();
+        else atkRig.setIdle(true);
         i++;
         continue;
       }
@@ -394,14 +436,15 @@ export class BattleDirector {
       }
 
       if (ev.action_type === ACTION.SELF_HURT) {
+        await this.flyProjectile(defSide, ev.ref_id, "return");
+        if (this.skipRequested) break;
         this.appendLog(ev.round, this.formatEventText(ev, a.name, d.name));
         sfx.play("hit");
-        await this.flyProjectile(atkSide, ev.ref_id, true);
         this.shakeStage(false);
         this.spawnFloat(atkSide, `砸自己 -${ev.damage}!`, "dmg");
         this.updateHp(1, ev.attacker_hp_after, a.hp_max);
         this.updateHp(2, ev.defender_hp_after, d.hp_max);
-        await atkRig.hitKnockback(false, () => this.spawnDust(atkSide, 0));
+        await atkRig.hitKnockback(false, dx => this.spawnDust(atkSide, dx));
         atkRig.setFace("idle");
         atkRig.setIdle(true);
         i++;
@@ -412,14 +455,14 @@ export class BattleDirector {
         this.appendLog(ev.round, this.formatEventText(ev, a.name, d.name));
         sfx.play("steal");
         this.showBanner("🪠 地铁皮搋子 · 偷走武器！", "skill");
-        await this.flyProjectile(defSide, ev.extra_ref_id, false);
+        await this.flyProjectile(defSide, ev.extra_ref_id, "steal");
         this.spawnFloat(atkSide, "偷到手!", "status");
         await this.sleep(240);
         i++;
         continue;
       }
 
-      // ---- 2. 合并【狂风猫猫拳】连续多拳，一趟冲锋打出左右三连拳！ ----
+      // ---- 2. 合并【旋风连拳】连续多拳，一趟冲锋打出三连拳！ ----
       if (ev.action_type === ACTION.SKILL_CAST && ev.ref_id === 2002) {
         const batch = [ev];
         while (
@@ -431,7 +474,7 @@ export class BattleDirector {
         ) {
           batch.push(events[i + batch.length]);
         }
-        this.showBanner("🐾 狂风猫猫拳 · 连续出击！", "skill");
+        this.showBanner("🌀 旋风连拳 · 连续出击！", "skill");
         atkRig.setFace("attack");
         atkRig.setWeapon(0);
         const dist = this.meleeDistance();
@@ -440,9 +483,8 @@ export class BattleDirector {
         for (let k = 0; k < batch.length; k++) {
           if (this.skipRequested) break;
           const hitEv = batch[k];
-          this.appendLog(hitEv.round, this.formatEventText(hitEv, a.name, d.name));
-          await atkRig.catFlurryStrike(k, async () => {
-            await this.resolveHitFeedback(hitEv, atkSide, defSide, atkRig, defRig, a, d, false);
+          await atkRig.flurryStrike(k, async () => {
+            await this.resolveHitFeedback(hitEv, atkSide, defSide, defRig, a, d, false);
           });
         }
 
@@ -455,19 +497,17 @@ export class BattleDirector {
       }
 
       // ---- 3. 常规攻击 / 主动大招 / 投掷 / 掀桌狂扔 / 连击 / 反击 ----
-      this.appendLog(ev.round, this.formatEventText(ev, a.name, d.name));
       const wcfg = WEAPONS[ev.ref_id];
       const skcfg = SKILLS[ev.ref_id];
-      const isThrow = ev.action_type === ACTION.THROW_WEAPON || (wcfg && wcfg.anim === "throw");
+      const isThrow = wcfg && (ev.action_type === ACTION.THROW_WEAPON || wcfg.anim === "throw");
       const isSkySlam = ev.action_type === ACTION.SKILL_CAST && ev.ref_id === 2001;
-      const dist = this.meleeDistance();
 
       atkRig.setFace("attack");
 
       if (ev.action_type === ACTION.THROW_WEAPON) {
         this.showBanner("💢 掀桌狂扔 · 必暴！", "crit");
       } else if (ev.action_type === ACTION.SKILL_CAST && skcfg) {
-        this.showBanner(`✨ ${skcfg.name}！`, "skill");
+        this.showBanner(`✨ ${skcfg.name}！`, isSkySlam ? "slam" : "skill");
       } else if (ev.action_type === ACTION.COUNTER) {
         this.spawnFloat(atkSide, "反击!", "status");
       } else if (ev.action_type === ACTION.COMBO) {
@@ -475,50 +515,39 @@ export class BattleDirector {
       }
 
       if (isSkySlam) {
-        // 泰山压顶：压暗舞台 -> 高空跳起 -> 巨大化坐脸砸落 -> 跳回
+        // 泰山压顶：腾空收腿，落地时触发伤害。
         sfx.play("skill");
         this.dom.stage.classList.add("dim-stage");
         atkRig.setWeapon(0);
-        await atkRig.skySlamMotion(dist, async () => {
+        await atkRig.skySlamMotion(this.meleeDistance(.21), async () => {
           this.spawnDust(defSide, 0);
-          await this.resolveHitFeedback(ev, atkSide, defSide, atkRig, defRig, a, d, true);
+          await this.resolveHitFeedback(ev, atkSide, defSide, defRig, a, d, true);
         });
         this.dom.stage.classList.remove("dim-stage");
         await atkRig.hopMove(0, 2, 420, (curX) => this.spawnDust(atkSide, curX * atkRig.dir));
-      } else if (isThrow && ev.ref_id > 0) {
-        // 投掷：先亮出武器 -> 真实甩臂蓄力 -> 脱手抛物线旋转飞行 -> 命中反馈
-        this.spawnDrawGlint(atkSide);
-        await atkRig.drawWeapon(ev.ref_id);
-        await atkRig.throwMotion(async () => {
-          sfx.play("throw");
-          atkRig.setWeapon(0);
-          await this.flyProjectile(atkSide, ev.ref_id, false);
-          await this.resolveHitFeedback(ev, atkSide, defSide, atkRig, defRig, a, d, ev.action_type === ACTION.THROW_WEAPON);
-        });
       } else {
-        // 近战：掏武器闪光亮相 -> 双腿交替蹦跳冲过去 -> 真挥拳 / 重劈 / 快扫 -> 蹦跳回来
         if (wcfg) {
-          this.spawnDrawGlint(atkSide);
-          await atkRig.drawWeapon(wcfg.id);
+          this.spawnDrawGlint(atkSide,wcfg.id);
+          await atkRig.drawWeapon(wcfg.id,ev.action_type === ACTION.THROW_WEAPON);
         } else {
           atkRig.setWeapon(0);
         }
-        await atkRig.hopMove(dist, 2, 420, (curX) => this.spawnDust(atkSide, curX * atkRig.dir));
-
-        const onHit = async () => {
-          await this.resolveHitFeedback(ev, atkSide, defSide, atkRig, defRig, a, d, wcfg && wcfg.anim === "heavy");
-        };
-
-        if (wcfg && wcfg.anim === "heavy") {
-          await atkRig.heavyWeaponSlam(onHit);
-        } else if (wcfg) {
-          await atkRig.fastWeaponSwipe(onHit);
-        } else {
-          await atkRig.punchStrike(onHit);
+        const dust = x => this.spawnDust(atkSide, x*atkRig.dir);
+        if (!isThrow) {
+          const dist = this.meleeDistance(wcfg ? atkRig.contactReach() : .49);
+          await atkRig.hopMove(dist, 2, 420, dust);
         }
-
+        const onHit = async () => {
+          if (isThrow) {
+            sfx.play("throw");
+            await this.flyProjectile(atkSide,wcfg.id);
+          }
+          await this.resolveHitFeedback(ev,atkSide,defSide,defRig,a,d,wcfg?.anim === "heavy");
+        };
+        if (wcfg) await atkRig.propStrike(onHit);
+        else await atkRig.punchStrike(onHit);
         atkRig.setWeapon(0);
-        await atkRig.hopMove(0, 2, 400, (curX) => this.spawnDust(atkSide, curX * atkRig.dir));
+        if (!isThrow) await atkRig.hopMove(0, 2, 400, dust);
       }
 
       atkRig.setFace("idle");
@@ -534,14 +563,17 @@ export class BattleDirector {
       this.updateHp(2, lastEv.defender_hp_after, d.hp_max);
     }
     if (this.skipRequested) {
+      this.dom.stage.classList.add("settled");
+      this.dom.statusL.replaceChildren();
+      this.dom.statusR.replaceChildren();
       this.dom.logList.innerHTML = "";
       for (const ev of events) {
         this.appendLog(ev.round, this.formatEventText(ev, a.name, d.name));
       }
-      this.rigL.setWeapon(0);
-      this.rigR.setWeapon(0);
-      this.rigL.applyPose({ ...this.rigL.pose, x: 0, y: 0, bodyRot: 0 });
-      this.rigR.applyPose({ ...this.rigR.pose, x: 0, y: 0, bodyRot: 0 });
+      this.rigL.reset();
+      this.rigR.reset();
+      this.dom.fxLayer.replaceChildren();
+      this.dom.banner.classList.remove("show");
     }
 
     const playerWon = replay.winner_side === 1;
@@ -551,6 +583,9 @@ export class BattleDirector {
     } else {
       sfx.play("defeat");
       await Promise.all([this.rigL.playKO(), this.rigR.playVictory()]);
+    }
+    for (const side of ["L", "R"]) {
+      this.dom["hpTrail" + side].style.width = this.dom["hpBar" + side].style.width;
     }
     this.dom.roundTag.textContent = playerWon ? "🏆 胜利！" : "💀 惜败...";
     this.running = false;

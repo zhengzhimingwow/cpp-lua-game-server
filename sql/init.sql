@@ -1,5 +1,7 @@
 -- ============================================================================
 -- 游戏服务端 MySQL 初始化脚本
+-- 开发期直接修改这里的定义。已有开发库直接增删对应表、字段或索引。
+-- CREATE TABLE IF NOT EXISTS 只创建缺失的表，重复执行不会修改现有表。
 -- 强制规范：
 --   1. 动态业务库 (game_svr_db)：表名统一以 d_ 开头
 --   2. 静态配置库 (game_cfg_db)：表名统一以 s_ 开头（后续按需添加）
@@ -37,7 +39,7 @@ CREATE TABLE IF NOT EXISTS `d_user` (
     `server_id`        INT           NOT NULL COMMENT '所属逻辑区服ID',
     `account`          VARCHAR(64)   NOT NULL COMMENT '账号标识',
     `name`             VARCHAR(64)   NOT NULL COMMENT '角色名',
-    `species_id`       INT           NOT NULL DEFAULT 0 COMMENT '动物物种ID(1~6)',
+    `species_id`       INT           NOT NULL DEFAULT 0 COMMENT '角色形象ID',
     `level`            INT           NOT NULL DEFAULT 0 COMMENT '等级', -- @save
     `exp`              BIGINT        NOT NULL DEFAULT 0 COMMENT '经验值', -- @save
     `combat_power`     BIGINT        NOT NULL DEFAULT 0 COMMENT '展示战力', -- @save
@@ -51,15 +53,7 @@ CREATE TABLE IF NOT EXISTS `d_user` (
     KEY `idx_server_name` (`server_id`, `name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家表';
 
--- 3. 钱包在登录时加载，下线存盘确认后释放。
-CREATE TABLE IF NOT EXISTS `d_user_wallet` (
-    `user_id`    BIGINT NOT NULL COMMENT '与 d_user 共用玩家ID',
-    `gold`       BIGINT NOT NULL DEFAULT 0 COMMENT '金币', -- @save
-    `updated_at` BIGINT NOT NULL DEFAULT 0 COMMENT '最后更新时间戳(UTC秒)',
-    PRIMARY KEY (`user_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家钱包';
-
--- 4. 玩家大乐斗养成档案，登录时加载，下线存盘确认后释放。
+-- 3. 玩家大乐斗养成档案，登录时加载，下线存盘确认后释放。
 CREATE TABLE IF NOT EXISTS `d_user_fighter` (
     `user_id`            BIGINT NOT NULL COMMENT '与 d_user 共用玩家ID',
     `stamina`            INT    NOT NULL DEFAULT 0 COMMENT '上次结算时的体力值', -- @save
@@ -77,7 +71,7 @@ CREATE TABLE IF NOT EXISTS `d_user_fighter` (
     PRIMARY KEY (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家大乐斗养成档案';
 
--- 5. 玩家永久武器库与技能库（新增领悟直接 INSERT，不走延迟快照更新）
+-- 4. 玩家永久武器库与技能库（新增领悟直接 INSERT，不走延迟快照更新）
 CREATE TABLE IF NOT EXISTS `d_user_arsenal` (
     `user_id`     BIGINT NOT NULL COMMENT '玩家ID(分片键)',
     `entry_id`    INT    NOT NULL COMMENT '条目ID(1001~1999武器, 2001~2999技能)',
@@ -87,12 +81,12 @@ CREATE TABLE IF NOT EXISTS `d_user_arsenal` (
     KEY `idx_user_type` (`user_id`, `entry_type`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家永久武器库与技能库';
 
--- 6. 玩家异步 PvP 防守快照（启服分页常驻内存，角色属性/武库变更时 UPSERT）
+-- 5. 玩家异步 PvP 防守快照（启服分页常驻内存，角色属性/武库变更时 UPSERT）
 CREATE TABLE IF NOT EXISTS `d_defense_snapshot` (
     `user_id`      BIGINT       NOT NULL COMMENT '玩家ID',
     `server_id`    INT          NOT NULL COMMENT '所属逻辑区服ID',
     `name`         VARCHAR(64)  NOT NULL COMMENT '角色名',
-    `species_id`   INT          NOT NULL DEFAULT 0 COMMENT '猫猫皮肤ID',
+    `species_id`   INT          NOT NULL DEFAULT 0 COMMENT '角色形象ID',
     `level`        INT          NOT NULL DEFAULT 0 COMMENT '等级',
     `combat_power` BIGINT       NOT NULL DEFAULT 0 COMMENT '展示战力',
     `base_hp_max`  INT          NOT NULL DEFAULT 0 COMMENT '裸生命上限',
@@ -107,7 +101,7 @@ CREATE TABLE IF NOT EXISTS `d_defense_snapshot` (
     KEY `idx_server_level` (`server_id`, `level`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='异步PvP防守快照表';
 
--- 7. PVE 与异步 PvP 战报摘要表（每人按需拉取最近 30 条）
+-- 6. PVE 与异步 PvP 战报摘要表（每人按需拉取最近 30 条）
 CREATE TABLE IF NOT EXISTS `d_battle_record` (
     `record_id`           BIGINT       NOT NULL COMMENT '战报记录ID',
     `owner_uid`           BIGINT       NOT NULL COMMENT '该条记录所属玩家ID(分片键)',
@@ -129,7 +123,7 @@ CREATE TABLE IF NOT EXISTS `d_battle_record` (
     KEY `idx_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PVE与异步PvP战报摘要表';
 
--- 8. PVE 与异步 PvP 完整战报回放表（按 replay_id 按需拉取，存 Protobuf Hex 编码）
+-- 7. PVE 与异步 PvP 完整战报回放表（按 replay_id 按需拉取，存 Protobuf Hex 编码）
 CREATE TABLE IF NOT EXISTS `d_battle_replay` (
     `replay_id`   BIGINT         NOT NULL COMMENT '唯一战报ID',
     `created_at`  BIGINT         NOT NULL DEFAULT 0 COMMENT '生成时间戳(UTC秒)',
@@ -137,6 +131,40 @@ CREATE TABLE IF NOT EXISTS `d_battle_replay` (
     PRIMARY KEY (`replay_id`),
     KEY `idx_created_at` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='完整战报回放表';
+
+-- 8. 金币和其他可堆叠物品按需建行，缺行表示数量为零。
+CREATE TABLE IF NOT EXISTS `d_user_item` (
+    `user_id`    BIGINT NOT NULL,
+    `item_id`    INT    NOT NULL,
+    `quantity`   BIGINT NOT NULL DEFAULT 0, -- @save
+    `updated_at` BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`user_id`, `item_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家堆叠物品';
+
+-- 9. 每个角色按玩法和对象复用同一行，新周期首次使用覆盖旧值。
+CREATE TABLE IF NOT EXISTS `d_user_counter` (
+    `user_id`    BIGINT NOT NULL,
+    `counter_id` INT    NOT NULL,
+    `scope_id`   BIGINT NOT NULL COMMENT '0=角色共享，其他为关卡、对手或奖池ID',
+    `period_id`  BIGINT NOT NULL DEFAULT 0, -- @save
+    `reset_at`   BIGINT NOT NULL DEFAULT 0, -- @save
+    `free_used`  INT    NOT NULL DEFAULT 0, -- @save
+    `paid_used`  INT    NOT NULL DEFAULT 0, -- @save
+    `updated_at` BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`user_id`, `counter_id`, `scope_id`),
+    KEY `idx_user_reset` (`user_id`, `reset_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家周期玩法次数';
+
+-- 10. 玩家行为进度。每个规则一行，生命周期与角色一致。
+CREATE TABLE IF NOT EXISTS `d_user_behavior` (
+    `user_id`   BIGINT NOT NULL,
+    `rule_id`   INT    NOT NULL,
+    `period_id` BIGINT NOT NULL DEFAULT 0, -- @save
+    `reset_at`  BIGINT NOT NULL DEFAULT 0, -- @save
+    `progress`  BIGINT NOT NULL DEFAULT 0, -- @save
+    `updated_at` BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`user_id`, `rule_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家行为计数';
 
 -- ============================================================================
 -- 静态配置库表结构 (game_cfg_db)
@@ -198,7 +226,7 @@ CREATE TABLE IF NOT EXISTS `s_skill` (
 CREATE TABLE IF NOT EXISTS `s_pve_stage` (
     `stage_id`        INT          NOT NULL COMMENT '关卡ID(1~10)',
     `boss_name`       VARCHAR(32)  NOT NULL COMMENT '街头霸主名称',
-    `boss_species_id` INT          NOT NULL DEFAULT 0 COMMENT 'Boss动物形象(1~6)',
+    `boss_species_id` INT          NOT NULL DEFAULT 0 COMMENT 'Boss角色形象ID',
     `boss_level`      INT          NOT NULL DEFAULT 0 COMMENT 'Boss展示等级',
     `boss_hp`         INT          NOT NULL DEFAULT 0 COMMENT 'Boss血量',
     `boss_str`        INT          NOT NULL DEFAULT 0 COMMENT 'Boss力量',
@@ -211,6 +239,79 @@ CREATE TABLE IF NOT EXISTS `s_pve_stage` (
     `lose_exp`        INT          NOT NULL DEFAULT 0 COMMENT '战败安慰经验',
     PRIMARY KEY (`stage_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PVE都市街头踢馆配置表';
+
+CREATE TABLE IF NOT EXISTS `s_item` (
+    `item_id`   INT         NOT NULL COMMENT '物品编号，1=金币',
+    `code`      VARCHAR(48) NOT NULL COMMENT 'Lua 枚举名',
+    `name`      VARCHAR(32) NOT NULL,
+    `max_count` BIGINT      NOT NULL DEFAULT 0 COMMENT '单个角色持有上限',
+    `show_zero` INT         NOT NULL DEFAULT 0 COMMENT '数量为零时仍展示',
+    PRIMARY KEY (`item_id`),
+    UNIQUE KEY `uk_code` (`code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='物品定义';
+
+CREATE TABLE IF NOT EXISTS `s_counter` (
+    `counter_id` INT         NOT NULL,
+    `code`       VARCHAR(48) NOT NULL COMMENT 'Lua 枚举名',
+    `name`       VARCHAR(32) NOT NULL,
+    `scoped`     INT         NOT NULL DEFAULT 0 COMMENT '0=角色共享，1=每个对象独立',
+    `reset_type` INT         NOT NULL DEFAULT 0 COMMENT '1=每日，2=每周，3=每期',
+    `reset_sec`  INT         NOT NULL DEFAULT 0 COMMENT '当地零点起的秒数',
+    `weekday`    INT         NOT NULL DEFAULT 0 COMMENT '每周重置日，1=周一，7=周日',
+    `free_limit` INT         NOT NULL DEFAULT 0 COMMENT '每周期免费次数',
+    `paid_limit` INT         NOT NULL DEFAULT 0 COMMENT '每周期付费次数',
+    `cost_item`  INT         NOT NULL DEFAULT 0 COMMENT '付费消耗物品ID',
+    `cost_qty`   BIGINT      NOT NULL DEFAULT 0 COMMENT '每次消耗数量',
+    PRIMARY KEY (`counter_id`),
+    UNIQUE KEY `uk_code` (`code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩法次数配置';
+
+CREATE TABLE IF NOT EXISTS `s_counter_period` (
+    `counter_id` INT    NOT NULL,
+    `period_id`  BIGINT NOT NULL COMMENT '玩法内不复用的期号',
+    `start_at`   BIGINT NOT NULL COMMENT '开始时间戳，包含',
+    `end_at`     BIGINT NOT NULL COMMENT '结束时间戳，不包含',
+    PRIMARY KEY (`counter_id`, `period_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩法次数期次安排';
+
+CREATE TABLE IF NOT EXISTS `s_reward` (
+    `reward_id` INT    NOT NULL,
+    `item_id`   INT    NOT NULL,
+    `quantity`  BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`reward_id`, `item_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='固定奖励包明细';
+
+CREATE TABLE IF NOT EXISTS `s_behavior_type` (
+    `type_id` INT          NOT NULL,
+    `code`    VARCHAR(48)  NOT NULL COMMENT 'Lua 枚举名',
+    `fields`  VARCHAR(256) NOT NULL COMMENT '字段名和类型，逗号分隔',
+    PRIMARY KEY (`type_id`),
+    UNIQUE KEY `uk_code` (`code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家行为类型';
+
+CREATE TABLE IF NOT EXISTS `s_behavior_rule` (
+    `rule_id`     INT          NOT NULL,
+    `name`        VARCHAR(64)  NOT NULL,
+    `type_id`     INT          NOT NULL,
+    `mode`        VARCHAR(8)   NOT NULL COMMENT 'count, sum, max',
+    `value_field` VARCHAR(32)  NOT NULL COMMENT 'count 留空',
+    `filters`     VARCHAR(256) NOT NULL COMMENT '逗号分隔的条件，全部匹配',
+    `target`      BIGINT       NOT NULL DEFAULT 0 COMMENT '达标值，0 仅统计',
+    `reset_type`  INT          NOT NULL DEFAULT 0 COMMENT '0=永久，1=每日，2=每周，3=每期',
+    `reset_sec`   INT          NOT NULL DEFAULT 0,
+    `weekday`     INT          NOT NULL DEFAULT 0,
+    `schedule_id` INT          NOT NULL DEFAULT 0,
+    `enabled`     INT          NOT NULL DEFAULT 0,
+    PRIMARY KEY (`rule_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='行为计数规则';
+
+CREATE TABLE IF NOT EXISTS `s_behavior_period` (
+    `schedule_id` INT    NOT NULL,
+    `period_id`   BIGINT NOT NULL,
+    `start_at`    BIGINT NOT NULL,
+    `end_at`      BIGINT NOT NULL,
+    PRIMARY KEY (`schedule_id`, `period_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='行为计数活动排期';
 
 USE `game_svr_db`;
 

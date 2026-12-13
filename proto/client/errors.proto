@@ -16,7 +16,8 @@ enum ErrorCode {
   ERROR_ALREADY_LOGGED_IN = 101;   // 当前连接已绑定角色。
   ERROR_PLAYER_BUSY = 102;         // 角色正在加载或下线存盘中，请稍后重试。
   ERROR_INVALID_NAME = 103;        // 角色名长度或字符不合法。
-  ERROR_INVALID_SPECIES = 104;     // 动物物种 ID 不存在。
+  reserved 104;
+  ERROR_DB_DISABLED = 105;         // 开发服未启用数据库，无法登录角色。
 
   // 200~299：都市搞笑动物大乱斗 M1 核心玩法
   ERROR_STAMINA_NOT_ENOUGH = 200;  // 体力不足。
@@ -26,9 +27,14 @@ enum ErrorCode {
   ERROR_PENDING_PICK_FIRST = 204;  // 必须先完成当前升级三选一才能继续挑战。
 
   // 205~219：异步 PvP 与战报复仇（M2）
-  ERROR_PVP_TARGET_LIMIT = 205;    // 今日对该对手主动挑战次数已达上限。
+  ERROR_PVP_TARGET_LIMIT = 205;    // 本周期对该对手主动挑战次数已达上限。
   ERROR_REVENGE_UNAVAILABLE = 206; // 该战报不可复仇或已超过 24 小时有效期。
   ERROR_TARGET_NOT_FOUND = 207;    // 目标玩家不存在或暂无防守快照。
   ERROR_REPLAY_NOT_FOUND = 208;    // 战报不存在或已清理。
   ERROR_REFRESH_COOLDOWN = 209;    // 刷新对手列表冷却中。
+
+  ERROR_COUNTER_LIMIT = 220;       // 当前周期剩余次数不足。
+  ERROR_COUNTER_CONFIRM = 221;     // 需要确认消耗或价格已变化。
+  ERROR_COUNTER_COST = 222;        // 付费次数所需的物品不足。
+  ERROR_COUNTER_INACTIVE = 223;    // 当前不在活动期内。
 }

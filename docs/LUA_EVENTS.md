@@ -60,6 +60,8 @@ end
 
 | 常量 | 按顺序传入的参数 | 时机 |
 | --- | --- | --- |
+| `ITEMS_CHANGED` | `uid, reason, changes, counter_id` | `reason` 使用 `ItemReason`，购买次数附 `CounterID`，其他来源为 `CounterID.NONE`。[资源变更](ITEMS.md)整批完成后派发一次。每项为 `item_id, before, after`，按物品 ID 升序。战斗中先处理等级变化，再通知物品变化和结算 |
+| `BEHAVIOR_CHANGED` | `uid, type_id, changes` | `type_id` 使用 `BehaviorType`。[行为进度](BEHAVIOR.md)实际变化时，所有命中规则更新后派发一次。按规则号升序返回 `rule_id, period_id, before, after, crossed`，`crossed` 表示本次由未达标变为达标 |
 | `PLAYER_LOGIN` | `uid, is_new, now` | 开发登录完成绑定并生成面板后，回包前。重登的 `is_new` 为假 |
 | `PLAYER_LOGOUT` | `uid, conn_id, reason, now` | 运行中取消会话任务、解绑在线角色并发起释放后。此时可能仍在存盘。未绑定或重复断连不发 |
 | `LEVEL_CHANGE` | `uid, level_before, level, now` | PVE 或 PvP 升级并更新面板后。连升多级只发一次最终等级 |
@@ -72,7 +74,7 @@ end
 ## 4. 生命周期与热更
 
 - 所有模块启动完成并通过最终校验后开放派发。开始停服后停止接收新事件和订阅，取消协程和断开连接时也不会触发业务监听。模块逆序清理后释放临时监听。
-- [热更](LUA_MODULES.md#3-指定模块与批量热更)时，管理器一起重建时钟和常驻事件列表。候选模块不得通过运行时 API 增删订阅或派发。派发中调用 `G.reload` 返回 `false, "event_in_progress"`。订阅表格式错误或缺少防守快照必需监听会拒绝启动或整批更新。
+- [热更](LUA_MODULES.md#3-指定模块与批量热更)时，管理器一起重建时钟和常驻事件列表。候选模块不得通过运行时 API 增删订阅或派发。派发中调用 `G.reload` 返回 `false, "event_in_progress"`。订阅表格式错误或缺少防守快照或行为计数的必需监听会拒绝启动或整批更新。
 - 热更成功后常驻监听随新版本增删或替换。失败保留旧监听。临时句柄和原闭包跨热更保留，应避免长期捕获旧函数。修改 `common.event`、`gamesvr.events`、模块清单或 C++ 绑定需配套重启。
 
 ## 5. 验证

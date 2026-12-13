@@ -63,9 +63,10 @@ int main() {
     lua_State* L = engine.State();
     const auto snapshot = engine.Config();
     CHECK(snapshot && snapshot->version == 1);
-    CHECK(snapshot->Get<game::db::generated::SSpecies>().Rows().size() == 6);
+    const auto& species = snapshot->Get<game::db::generated::SSpecies>();
+    CHECK(species.Rows().size() == 1 && species.Find(7));
     const auto* first = snapshot->Get<game::db::generated::SPveStage>().Find(1);
-    CHECK(first && first->stage_id == 1);
+    CHECK(first && first->stage_id == 1 && first->boss_species_id == 7);
     Run(L, "assert(cpp.config_version() == 1)");
     Run(L, "dofile('" TEST_SCRIPT_DIR "/test_config.lua')");
     lua_pushcfunction(L, &L_VerifyProto);

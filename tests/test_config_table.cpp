@@ -80,20 +80,20 @@ struct SLabel {
 
 void TestCompositeKey() {
     ConfigTable<SLabel> table;
-    QueryResult data{{"label", "id"}, {{"猫🐾", "1"}, {"猫", "1"}, {"猫", "9223372036854775807"}}};
+    QueryResult data{{"label", "id"}, {{"象🐘", "1"}, {"象", "1"}, {"象", "9223372036854775807"}}};
     std::string error;
     CHECK(table.Load(data, error));
-    CHECK(table.Find(1, "猫🐾") == &table.Rows()[0]);
-    CHECK(table.Find(1, std::string_view("猫")) == &table.Rows()[1]);
-    CHECK(table.Find(std::numeric_limits<std::int64_t>::max(), "猫") == &table.Rows()[2]);
-    CHECK(!table.Find(2, "猫"));
-    data.rows.push_back({"猫", "1"});
+    CHECK(table.Find(1, "象🐘") == &table.Rows()[0]);
+    CHECK(table.Find(1, std::string_view("象")) == &table.Rows()[1]);
+    CHECK(table.Find(std::numeric_limits<std::int64_t>::max(), "象") == &table.Rows()[2]);
+    CHECK(!table.Find(2, "象"));
+    data.rows.push_back({"象", "1"});
     CHECK(!table.Load(data, error) && error.find("duplicate") != std::string::npos);
-    for (const auto* value : {"猫猫猫", "\x80", "\xc0\x80", "\xed\xa0\x80"}) {
+    for (const auto* value : {"象象象", "\x80", "\xc0\x80", "\xed\xa0\x80"}) {
         data.rows.back()[0] = value;
         CHECK(!table.Load(data, error) && error.find("VARCHAR") != std::string::npos);
     }
-    CHECK(table.Rows().size() == 3 && table.Find(1, "猫"));
+    CHECK(table.Rows().size() == 3 && table.Find(1, "象"));
 }
 }  // namespace
 

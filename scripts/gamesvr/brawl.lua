@@ -7,10 +7,15 @@ local async = require("common.async")
 local Event = require("common.event")
 local EVENT = require("gamesvr.events")
 local cfg = require("config.brawl_cfg")
+local enums = require("config.enums")
+local PlayerModule, ItemReason = enums.PlayerModule, enums.ItemReason
+local CounterID = cfg.CounterID
 local player = require("gamesvr.player")
 local PlayerBase = require("gamesvr.player_base")
 local PlayerFighter = require("gamesvr.player_fighter")
 local PlayerArsenal = require("gamesvr.player_arsenal")
+local items = require("gamesvr.player_items")
+local counters = require("gamesvr.player_counters")
 local engine = require("gamesvr.brawl_engine")
 
 local M = {}
@@ -162,19 +167,14 @@ end
 function M.dev_login(sess, req, conn_id)
     if sess.user_id then return cpp.ErrorCode.ERROR_ALREADY_LOGGED_IN end
     if sess.loading then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-    if not cpp.db_enabled then return cpp.ErrorCode.ERROR_INTERNAL end
+    if not cpp.db_enabled then return cpp.ErrorCode.ERROR_DB_DISABLED end
     if not req.server_id or req.server_id <= 0 or not utf8_len_valid(req.account, 64) then
         return cpp.ErrorCode.ERROR_INVALID_ARGUMENT
     end
 
     local existing_uid = PlayerBase.find_by_account(req.server_id, req.account)
-    if not existing_uid then
-        if not utf8_len_valid(req.name, 64) then
-            return cpp.ErrorCode.ERROR_INVALID_NAME
-        end
-        if not cfg.SPECIES[req.species_id] then
-            return cpp.ErrorCode.ERROR_INVALID_SPECIES
-        end
+    if not existing_uid and not utf8_len_valid(req.name, 64) then
+        return cpp.ErrorCode.ERROR_INVALID_NAME
     end
 
     local started = async.run(conn_id, function()
@@ -188,7 +188,7 @@ function M.dev_login(sess, req, conn_id)
             if not ready and why == "pending" then
                 if not async.sleep(100) then return end
             end
-            local ok, created_uid = player.create(req.server_id, req.account, req.name, req.species_id)
+            local ok, created_uid = player.create(req.server_id, req.account, req.name)
             if not ok then
                 send_error(conn_id, cpp.MessageId.C2S_DevLogin, cpp.ErrorCode.ERROR_INTERNAL)
                 return
@@ -319,6 +319,14 @@ local function save_pve(uid, record_id, replay, power)
     if not accepted then done(false, nil, reason) end
 end
 
+local function counter_error(why)
+    if why == "inactive" then return cpp.ErrorCode.ERROR_COUNTER_INACTIVE end
+    if why == "limit" then return cpp.ErrorCode.ERROR_COUNTER_LIMIT end
+    if why == "confirm_cost" then return cpp.ErrorCode.ERROR_COUNTER_CONFIRM end
+    if why == "insufficient" then return cpp.ErrorCode.ERROR_COUNTER_COST end
+    return cpp.ErrorCode.ERROR_INTERNAL
+end
+
 -- C2S_PveChallenge（同步演算战斗并立即返回战报；若存在未选升级盲盒则强制拒绝）
 function M.pve_challenge(sess, req)
     local uid = sess.user_id
@@ -327,7 +335,7 @@ function M.pve_challenge(sess, req)
     local f = PlayerFighter.row(uid)
     local a = PlayerArsenal.get(uid)
     if not p or not f or not a then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-    if p.modules.brawl.upgrade_in_flight or p.modules.pvp.in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+    if p.modules[PlayerModule.BRAWL].upgrade_in_flight or p.modules[PlayerModule.PVP].in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
 
     -- 强制先选完升级盲盒才能开启下一场战斗
     if cfg.CONST.FORCE_PICK_BEFORE_BATTLE and f.pending_pick_cnt > 0 then
@@ -346,6 +354,8 @@ function M.pve_challenge(sess, req)
         return cpp.ErrorCode.ERROR_STAMINA_NOT_ENOUGH
     end
 
+    local allowed, why = counters.check(uid, CounterID.PVE, stage.stage_id, 1, req.confirmed_cost)
+    if not allowed then return counter_error(why) end
     local new_stamina = stamina - cost
     local new_stamina_ts = (stamina >= cfg.CONST.STAMINA_MAX) and now or f.stamina_updated_at
 
@@ -389,11 +399,15 @@ function M.pve_challenge(sess, req)
         seed = seed,
     })
 
+    -- 演算完成才结算。发号或演算失败不会消耗次数和物品。
+    local used, result = counters.use(uid, CounterID.PVE, stage.stage_id, 1, req.confirmed_cost)
+    if not used then return counter_error(result) end
     local won = replay.winner_side == 1
     local first_clear = won and stage.stage_id > f.pve_max_cleared
     local exp_gained = won and (stage.win_exp + (first_clear and stage.first_clear_exp or 0)) or stage.lose_exp
     local extra = first_clear and { pve_max_cleared = stage.stage_id } or nil
     local reward, profile = M.settle_battle_exp(uid, exp_gained, new_stamina, new_stamina_ts, now, rng, extra, first_clear)
+    reward.items, reward.items_capped = items.battle(uid, won, first_clear, ItemReason.PVE)
     Event.emit(EVENT.PVE_SETTLED, uid, stage.stage_id, replay.replay_id, won, first_clear, now)
     local _, power = engine.calc_stats(defender_spec, stage.weapons, stage.skills)
     save_pve(uid, record_id, replay, power)
@@ -419,7 +433,7 @@ function M.choose_upgrade(sess, req, conn_id)
     local f = PlayerFighter.row(uid)
     local a = PlayerArsenal.get(uid)
     if not p or not f or not a then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-    if p.modules.brawl.upgrade_in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+    if p.modules[PlayerModule.BRAWL].upgrade_in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
     if f.pending_pick_cnt <= 0 then return cpp.ErrorCode.ERROR_NO_PENDING_PICK end
 
     local chosen_id = req.chosen_id
@@ -477,8 +491,8 @@ function M.choose_upgrade(sess, req, conn_id)
 
     -- 武器或技能领悟需先异步 INSERT d_user_arsenal 确认落库，再扣减待选次数。
     local started = async.run(conn_id, function()
-        p.modules.brawl.upgrade_in_flight = true
-        local guard <close> = setmetatable({ data = p.modules.brawl }, upgrade_guard)
+        p.modules[PlayerModule.BRAWL].upgrade_in_flight = true
+        local guard <close> = setmetatable({ data = p.modules[PlayerModule.BRAWL] }, upgrade_guard)
         local now = cpp.now_sec()
         local ok = PlayerArsenal.add(uid, chosen_id, entry_type, now)
         if not ok then

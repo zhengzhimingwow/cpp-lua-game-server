@@ -1,8 +1,8 @@
 #include "script/lua_protobuf.h"
+#include "core/utf8.h"
 
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/message.h>
-#include <utf8_validity.h>
 
 extern "C" {
 #include "lua.h"
@@ -48,7 +48,7 @@ struct Conversion {
     bool CheckString(const Field* field, const char* data, size_t size) {
         if (size > bytes) return Fail("string budget exceeded", field);
         bytes -= size;
-        if (field->type() == Field::TYPE_STRING && !utf8_range::IsStructurallyValid({data, size}))
+        if (field->type() == Field::TYPE_STRING && !core::ValidUtf8({data, size}))
             return Fail("invalid UTF-8", field);
         return true;
     }

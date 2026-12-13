@@ -1,0 +1,14 @@
+{
+  "name": "tuantuan-art",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "vendor": "node vendor.mjs",
+    "test": "node ../../tests/test_tuantuan.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.0",
+    "three": "0.176.0"
+  }
+}

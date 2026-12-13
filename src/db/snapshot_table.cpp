@@ -33,7 +33,7 @@ std::optional<SnapshotPlan> SnapshotPlan::Compile(SnapshotTable table) {
     return SnapshotPlan(std::move(table));
 }
 
-SnapshotPlan::SnapshotPlan(SnapshotTable table) : table_(std::move(table)), load_("") {
+SnapshotPlan::SnapshotPlan(SnapshotTable table) : table_(std::move(table)), load_(std::string{}) {
     std::string select = "SELECT ";
     std::string where = " WHERE ";
     for (size_t i = 0; i < table_.keys.size(); ++i) {

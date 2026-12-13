@@ -107,6 +107,11 @@ private:
     static int L_ConfigVersion(lua_State* L);
     static int L_DbInsertUser(lua_State* L);
     static int L_DbLoadArsenal(lua_State* L);
+    static int L_DbLoadItems(lua_State* L);
+    static int L_DbLoadCounters(lua_State* L);
+    static int L_DbLoadBehaviors(lua_State* L);
+    template<class Row>
+    static int LoadProgressRows(lua_State* L, game::db::SqlTemplate query, const char* label);
     static int L_DbInsertArsenal(lua_State* L);
     static int L_DbUpsertDefenseSnapshot(lua_State* L);
     static int L_DbInsertBattleRecord(lua_State* L);

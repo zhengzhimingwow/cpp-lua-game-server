@@ -1,10 +1,10 @@
 # 《都市搞笑动物大乱斗》MVP 玩法策划与 M1 落地规范
 
-**2026-12-12 · M1 + M2 服务端与 H5 试玩端全链路已完成并验证。** 本作是受《Q宠大乐斗》启发的轻社交、强随机、看戏式自动格斗联网手游，采用**统一 7 关节分层国潮猫猫骨骼 + 6 套都市猫换装皮肤**，升级采用**随机三选一盲盒（且强制先选完再打下一局）**。
+玩家培养**小象团团**，挑战 10 个街头关主和其他玩家。战斗由服务端自动演算，H5 根据战报播放[团团的 3D 骨骼动画](../tools/web_client/tuantuan/actor.js)。每次升级从三个随机选项中选一个，完成全部选择后才能继续挑战。
 
 相关落地文件：
 - 客户端协议：[errors.proto](../proto/client/errors.proto) · [messages.proto](../proto/client/messages.proto) · [brawl.proto](../proto/client/brawl.proto)
-- 数据库结构与迁移：[init.sql](../sql/init.sql) · [20261212_brawl_m1.sql](../sql/migrations/20261212_brawl_m1.sql) · [20261212_brawl_m2.sql](../sql/migrations/20261212_brawl_m2.sql) · [cfg_seed.sql](../sql/cfg_seed.sql)
+- [数据库结构](../sql/init.sql) · [配置初值](../sql/cfg_seed.sql)
 - 服务端实现：[user_store.h](../src/db/user_store.h) · [lua_db.cpp](../src/script/lua_db.cpp) · [brawl_cfg.lua](../scripts/config/brawl_cfg.lua) · [player_fighter.lua](../scripts/gamesvr/player_fighter.lua) · [player_arsenal.lua](../scripts/gamesvr/player_arsenal.lua) · [brawl_engine.lua](../scripts/gamesvr/brawl_engine.lua) · [brawl.lua](../scripts/gamesvr/brawl.lua) · [pvp.lua](../scripts/gamesvr/pvp.lua) · [handler.lua](../scripts/gamesvr/handler.lua)
 - H5 试玩端：[tools/web_client/](../tools/web_client/index.html)
 - 自动化测试：[test_brawl.cpp](../tests/test_brawl.cpp) · [test_brawl.lua](../tests/test_brawl.lua) · [test_persistence.cpp](../tests/test_persistence.cpp)
@@ -22,7 +22,8 @@ M1/M2 不引入帮派、实时 PvP、武器强化升星、魂珠心法等重度�
 
 ## 2. 角色成长、属性与规则约束
 
-- **都市猫皮肤（创角 6 选 1，共用同一套猫猫武打骨骼）**：`1` 摸鱼三花猫、`2` 暴躁大橘猫、`3` 社畜狸花猫、`4` 拆家奶牛猫、`5` 广场舞白猫、`6` 扛把子黑猫；初始裸属性略有偏科，创角即赠送新手武器 `1001`（卷起来的招聘传单）。
+- **小象团团**是唯一角色，形象 ID 固定为 `7`。新账号登录时取名，默认生命上限 100，力量、敏捷、速度各 10，获得新手武器 `1001`（卷起来的招聘传单）。
+- **对手**也使用团团。关主有各自的名字、属性、武器和技能。真人对手使用防守快照，补位机器人按种子和参考等级生成。
 - **属性约定（万分比整数，适配 C++ 属性引擎）**：
   - 一级属性：`HP_MAX`、`STR`、`AGI`、`SPD`。
   - 二级属性：`ATK_BASE = 10 + STR * 2`，基础命中 `9000`，闪避 `500 + AGI * 40`（上限 `5500`），暴击 `500 + AGI * 30`（上限 `6500`），暴伤 `15000`，连击率 `500`（上限 `5000`），反击率 `500`（上限 `4500`）。
@@ -46,6 +47,10 @@ M1/M2 不引入帮派、实时 PvP、武器强化升星、魂珠心法等重度�
 
 战斗先结算进度和等级，再通知 `PVE_SETTLED` 或 `PVP_SETTLED`。未升级也会通知。复仇以原战报中的对手和资格确认后的结算时刻为准。PvP 在写战报前通知，断线取消后续等待不会撤销已结算的结果。战报里的 `BattleEvent` 仅用于回放。
 
+### 战斗物品奖励
+
+PVE 和 PvP（含复仇）胜利发奖励包 1，战败发包 2。PVE 首通额外合并包 3。金额、材料和上限由[通用物品与奖励](ITEMS.md)管理。已有经验、升级和体力规则独立结算。背包与结算面板以服务端实际到账数量为准。
+
 ### 历史回放与过期清理
 
 - PVE 胜负都写入一条攻方摘要和一份完整回放。摘要使用 `BATTLE_TYPE_PVE`，对手是关主，`opponent_uid=0`，不提供复仇。摘要文案标出关卡，完整关卡编号在 `replay.defender.npc_stage_id`。
@@ -56,7 +61,7 @@ M1/M2 不引入帮派、实时 PvP、武器强化升星、魂珠心法等重度�
 
 PVE 使用同一玩家分片依次写入正文和摘要，后续列表和回放请求在该分片排队。两条写入各自自动提交，正文写入失败就停止，摘要写入失败可能留下孤立正文。写入失败会记录日志，已结算的战斗照常返回。历史数据仅覆盖上线后成功保存的场次。
 
-**升级已有 M2 库**时先备份战报，执行一次[时间索引迁移](../sql/migrations/20261213_battle_history.sql)，再配套更新程序与脚本并重启。新库直接使用 `sql/init.sql`。启用清理后已有的过期数据也会删除，回退程序无法恢复已删除的战报。
+开发库直接按 [sql/init.sql](../sql/init.sql) 增删表、字段和索引。两张战报表都应包含 `idx_created_at (created_at)`。清理任务会删除已有的过期战报，回退程序无法恢复已删除的数据。
 
 ## 4. M1 协议与表结构对齐
 
@@ -66,12 +71,14 @@ PVE 使用同一玩家分片依次写入正文和摘要，后续列表和回放�
 | --- | --- | --- |
 | `2001` / `2002` | `C2S_DevLogin` / `S2C_DevLogin` | 开发期免鉴权登录与自动创角（正式鉴权接入后替换） |
 | `2101` / `2102` | `C2S_FighterInfo` / `S2C_FighterInfo` | 拉取角色档案、实时体力、武库、技能与待选三选一 |
-| `2103` / `2104` | `C2S_PveChallenge` / `S2C_PveChallenge` | 挑战指定都市街头踢馆关卡，返回 `BattleReplay`、奖励与最新档案 |
+| `2303` / `2304` | `C2S_CounterList` / `S2C_CounterList` | 查询[玩法次数](COUNTERS.md)、单价、期号和下次重置时间 |
+| `2103` / `2104` | `C2S_PveChallenge` / `S2C_PveChallenge` | 按关卡计次，默认每天免费 10 次，额外 5 次每次确认扣除 10 金币，仍需体力。返回 `BattleReplay`、奖励与最新档案 |
 | `2105` / `2106` | `C2S_ChooseUpgrade` / `S2C_ChooseUpgrade` | 确认升级三选一领悟，重算属性并返回下一组候选（如有） |
 | `2201` / `2202` | `C2S_PvpTargetList` / `S2C_PvpTargetList` | 拉取/刷新同等级段异步 PvP 对手（6 人，含机器人补位，刷新冷却 10s） |
-| `2203` / `2204` | `C2S_PvpChallenge` / `S2C_PvpChallenge` | 发起异步 PvP 挑战（-10 体力，单目标每日限 3 次）或一键复仇（-5 体力，胜额外 +15 EXP） |
+| `2203` / `2204` | `C2S_PvpChallenge` / `S2C_PvpChallenge` | 发起异步 PvP 挑战（-10 体力，默认每名真人对手每日限 3 次，重启保留）或一键复仇（-5 体力，胜额外 +15 EXP） |
 | `2205` / `2206` | `C2S_BattleRecordList` / `S2C_BattleRecordList` | 拉取保留期内最近 30 条 PVE、异步 PvP 和复仇摘要与待复仇红点数量 |
 | `2207` / `2208` | `C2S_GetBattleReplay` / `S2C_GetBattleReplay` | 按 `replay_id` 从 `d_battle_replay` 拉取完整战报用于动画回放 |
+| `2301` / `2302` | `C2S_ItemList` / `S2C_ItemList` | 查询本人金币与堆叠物品 |
 
 ### 数据表归属（`sql/init.sql`）
 
@@ -79,7 +86,7 @@ PVE 使用同一玩家分片依次写入正文和摘要，后续列表和回放�
 - **`d_user`**（启服常驻）：新增 `species_id`、`combat_power -- @save`、`power_ver -- @save`。
 - **`d_user_fighter`**（登录加载、下线释放、走单行 `autosave`）：保存体力与时间戳、裸 4 维属性、PVE 最高通关、待选计数与 `pick_opt_1..3` 平铺候选项。
 - **`d_user_arsenal`**（登录按 UID 批量加载、领悟即 `INSERT`）：复合主键 `(user_id, entry_id)`，统一存武器（`1001..1999`）与技能（`2001..2999`）。
-- **`game_cfg_db` 静态表**包括 `s_species`（6 套猫皮肤）、`s_level_exp`（1~30 级）、`s_weapon`（15 把武器）、`s_skill`（10 个技能）和 `s_pve_stage`（10 关）。[配置管理器](CONFIG_DESIGN.md)按表加载，交给 [brawl_cfg.lua](../scripts/config/brawl_cfg.lua) 校验和转换。新库与离线联调共用 [cfg_seed.sql](../sql/cfg_seed.sql)，连库运行时以实际配置库为准。
+- **`game_cfg_db` 静态表**包括 `s_species`（团团的初始属性）、`s_level_exp`（1~30 级）、`s_weapon`（15 把武器）、`s_skill`（10 个技能）、`s_pve_stage`（10 关）、`s_item` 和 `s_reward`。[配置管理器](CONFIG_DESIGN.md)按表加载，交给 [brawl_cfg.lua](../scripts/config/brawl_cfg.lua) 校验和转换。新库与离线联调共用 [cfg_seed.sql](../sql/cfg_seed.sql)，连库运行时以实际配置库为准。
 
 ## 5. 服务端实施顺序
 

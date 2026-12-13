@@ -159,7 +159,7 @@ local function verify(r, snapshot)
         for field, value in pairs(r.key) do
             if row[field] ~= value then return failed(r, "key_mismatch") end
         end
-        for field, value in pairs(snapshot.values) do
+        for field, value in pairs(snapshot.written or snapshot.values) do
             if row[field] ~= value then return failed(r, "snapshot_mismatch") end
         end
         confirmed(r, snapshot)
@@ -179,8 +179,14 @@ function M.flush(r)
     end
     local snapshot = {version = r.version, values = {}}
     for field in pairs(r.dirty_fields) do snapshot.values[field] = rawget(r.row, field) end
+    -- 整行 UPSERT 同时写入未变更列。版本确认只处理本轮脏列，读回核对全部写入值。
+    local schema = schemas[r.name]
+    if schema.full_snapshot then
+        snapshot.written = {}
+        for field in pairs(schema.fields) do snapshot.written[field] = rawget(r.row, field) end
+    end
     r.saving = snapshot
-    local accepted, reason = cpp.db_save_record(r.name, r.key, snapshot.values, function(ok, rows, errno)
+    local accepted, reason = cpp.db_save_record(r.name, r.key, snapshot.written or snapshot.values, function(ok, rows, errno)
         if ok and rows == 1 then
             confirmed(r, snapshot)
         elseif (ok and rows == 0) or errno == 2013 then

@@ -1,21 +1,28 @@
 // ============================================================================
-// 《都市搞笑动物大乱斗》H5 客户端主控逻辑
+// 《小象团团 · 街头乐斗》H5 客户端主控逻辑
 // ============================================================================
 
+import { gameEndpoint, escapeHtml } from "./web.js";
 import { GameSocket, ERROR_CODE } from "./proto_codec.js";
-import { SPECIES, PVE_STAGES, describeItem } from "./game_data.js";
-import { animalSVG, weaponSVG } from "./svg_art.js";
+import { PVE_STAGES, WEAPONS, describeItem } from "./game_data.js";
+import { tuantuanPortrait, weaponSVG } from "./svg_art.js";
 import { BattleDirector } from "./battle_director.js";
+import { practiceFor } from "./practice.js";
+import { greet } from "./tuantuan/companion.js";
+import { createMeadow } from "./tuantuan/meadow.js";
 import { sfx } from "./sfx.js";
 
 const $ = (id) => document.getElementById(id);
 
 const state = {
   profile: null,
-  selectedSpecies: 2,
   busy: false,
   staminaTimer: null,
   activeTab: "pve",
+  stageUses: new Map(),
+  stagePrice: null,
+  stagePeriod: "",
+  stageTimer: null,
   pvpTargets: [],
   pvpNextRefreshAt: 0,
   records: [],
@@ -23,6 +30,7 @@ const state = {
 };
 
 let director = null;
+let battleSpeed = 1;
 
 function toast(msg, tone = "info") {
   const el = $("toast");
@@ -34,6 +42,7 @@ function toast(msg, tone = "info") {
 
 const sock = new GameSocket({
   onStatus(status, text) {
+    if (status !== "connected") clearTimeout(state.stageTimer);
     const dot = $("conn-dot");
     dot.className = `conn-dot ${status}`;
     $("conn-text").textContent = text;
@@ -42,6 +51,7 @@ const sock = new GameSocket({
     state.busy = false;
     const msg = ERROR_CODE[err.code] || `错误码 ${err.code}`;
     toast(msg, "error");
+    if (state.profile && [220, 221, 222].includes(err.code)) refreshStageUses();
     if (err.code === 204 && state.profile) {
       openUpgradeModalIfNeeded();
     }
@@ -50,15 +60,37 @@ const sock = new GameSocket({
     if (name === "S2C_DevLogin") {
       state.busy = false;
       state.profile = payload.profile;
+      state.stageUses.clear();
+      state.stagePrice = null;
       showScreen("lobby");
       renderLobby();
-      toast(payload.is_new_user ? "🎉 创角成功！欢迎来到街头大乱斗！" : "👋 欢迎回来，街头霸主！");
+      toast(payload.is_new_user ? "🎉 创角成功！欢迎来到街头乐斗！" : "👋 欢迎回来，街头霸主！");
       openUpgradeModalIfNeeded();
       // 登录即自动拉一次战报，亮起被偷袭复仇红点
       sock.send("C2S_BattleRecordList", {});
+      $("item-list").replaceChildren();
+      sock.send("C2S_ItemList", {});
+      refreshStageUses();
+    } else if (name === "S2C_CounterList" && payload.counter_id === 1) {
+      state.stageUses = new Map(payload.usages.map(u => [Number(u.scope_id), u]));
+      state.stagePrice = payload.price;
+      state.stagePeriod = ["", "今日", "本周", "本期"][payload.reset_type];
+      clearTimeout(state.stageTimer);
+      const seconds = Number(payload.reset_at - payload.server_time);
+      state.stageTimer = setTimeout(refreshStageUses, Math.min(86400, Math.max(1, seconds)) * 1000);
+      renderStages(state.profile);
+    } else if (name === "S2C_ItemList") {
+      $("item-list").replaceChildren(...payload.items.map(item => {
+        const label = document.createElement("span");
+        const count = document.createElement("b");
+        count.textContent = item.quantity.toString();
+        label.append(item.name, count);
+        return label;
+      }));
     } else if (name === "S2C_FighterInfo") {
       state.profile = payload.profile;
       renderLobby();
+      refreshStageUses();
     } else if (name === "S2C_PveChallenge" || name === "S2C_PvpChallenge") {
       await handleBattleResult(payload, name === "S2C_PvpChallenge");
     } else if (name === "S2C_ChooseUpgrade") {
@@ -95,33 +127,8 @@ function showScreen(name) {
   $("screen-lobby").classList.toggle("hidden", name !== "lobby");
 }
 
-// ==================== 登录/选动物界面 ====================
-function initSpeciesPicker() {
-  const grid = $("species-grid");
-  grid.innerHTML = "";
-  Object.values(SPECIES).forEach((sp) => {
-    const card = document.createElement("button");
-    card.type = "button";
-    card.className = `species-card ${sp.id === state.selectedSpecies ? "active" : ""}`;
-    card.innerHTML = `
-      <div class="sp-avatar">${animalSVG(sp.id, "idle")}</div>
-      <div class="sp-name">${sp.name}</div>
-      <div class="sp-tag">${sp.tag}</div>
-      <div class="sp-stats">血${sp.hp} 力${sp.str} 敏${sp.agi} 速${sp.spd}</div>
-    `;
-    card.onclick = () => {
-      state.selectedSpecies = sp.id;
-      grid.querySelectorAll(".species-card").forEach((c) => c.classList.remove("active"));
-      card.classList.add("active");
-      $("species-slogan").textContent = `“${sp.slogan}”`;
-    };
-    grid.appendChild(card);
-  });
-  $("species-slogan").textContent = `“${SPECIES[state.selectedSpecies].slogan}”`;
-}
-
 async function doLogin() {
-  if (state.busy) return;
+  if (state.busy || director) return;
   const wsUrl = $("input-ws").value.trim();
   const account = $("input-account").value.trim();
   const name = $("input-name").value.trim() || account;
@@ -134,11 +141,10 @@ async function doLogin() {
       server_id: 1,
       account,
       name,
-      species_id: state.selectedSpecies,
     });
   } catch (e) {
     state.busy = false;
-    toast("连接服务端失败，请检查本机 9001 端口是否已启动", "error");
+    toast("连接游戏服失败，请检查服务地址和网络", "error");
   }
 }
 
@@ -146,10 +152,7 @@ async function doLogin() {
 function renderLobby() {
   const p = state.profile;
   if (!p) return;
-  const sp = SPECIES[p.species_id] || SPECIES[3];
-  $("hero-avatar").innerHTML = animalSVG(p.species_id, "idle");
   $("hero-name").textContent = p.name;
-  $("hero-species").textContent = sp.name;
   $("hero-level").textContent = `Lv.${p.level}`;
   $("hero-power").textContent = p.combat_power.toString();
 
@@ -187,6 +190,7 @@ function switchTab(tab) {
   $("panel-pve").classList.toggle("hidden", tab !== "pve");
   $("panel-pvp").classList.toggle("hidden", tab !== "pvp");
   $("panel-records").classList.toggle("hidden", tab !== "records");
+  if (tab === "pve" && state.profile) refreshStageUses();
   if (tab === "pvp" && state.profile) {
     sock.send("C2S_PvpTargetList", { refresh: false });
   } else if (tab === "records" && state.profile) {
@@ -211,17 +215,17 @@ function renderPvpTargets() {
     return;
   }
   box.innerHTML = state.pvpTargets.map((t, idx) => {
-    const maxed = !t.is_bot && t.today_attacked >= t.daily_limit;
+    const maxed = !t.is_bot && t.period_attacked >= t.period_limit;
     return `
       <div class="stage-row ${maxed ? "locked" : ""}">
-        <div class="stage-avatar">${animalSVG(t.species_id)}</div>
+        <div class="stage-avatar">${tuantuanPortrait}</div>
         <div class="stage-info">
           <div class="stage-title">
-            ${t.name}
+            ${escapeHtml(t.name)}
             <span class="stage-lv">Lv.${t.level}</span>
             ${t.is_bot ? '<span class="badge-bot">街头路人</span>' : '<span class="badge-real">真人镜像</span>'}
           </div>
-          <div class="stage-sub">战力 <b style="color:#ffd166;">${t.combat_power.toString()}</b>${!t.is_bot ? ` · 今日已揍 ${t.today_attacked}/${t.daily_limit}` : " · 胜 +30 EXP"}</div>
+          <div class="stage-sub">战力 <b style="color:#ffd166;">${t.combat_power.toString()}</b>${!t.is_bot ? ` · 本周期已揍 ${t.period_attacked}/${t.period_limit}` : " · 胜 +30 EXP"}</div>
         </div>
         <button class="btn-fight btn-pvp-go" data-idx="${idx}" ${maxed ? "disabled" : ""}>
           ${maxed ? "今日已达上限" : "⚔️ 揍他 (-10体)"}
@@ -247,7 +251,7 @@ function renderPvpTargets() {
 function renderRecords() {
   const box = $("record-list");
   if (!state.records.length) {
-    box.innerHTML = '<div class="empty-tip">还没有乐斗战报，快去“异步乐斗”找只猫练练手吧！</div>';
+    box.innerHTML = '<div class="empty-tip">还没有乐斗战报，快去“异步乐斗”找个对手练练手吧！</div>';
     return;
   }
   box.innerHTML = state.records.map((r, idx) => {
@@ -255,15 +259,15 @@ function renderRecords() {
     const roleTag = r.is_attacker ? "主动出击" : "遭人偷袭";
     return `
       <div class="stage-row">
-        <div class="stage-avatar">${animalSVG(r.opponent_species_id || 2)}</div>
+        <div class="stage-avatar">${tuantuanPortrait}</div>
         <div class="stage-info">
           <div class="stage-title">
-            ${r.opponent_name}
+            ${escapeHtml(r.opponent_name)}
             <span class="stage-lv">Lv.${r.opponent_level}</span>
             <span class="${r.is_win ? "badge-win" : "badge-lose"}">${r.is_win ? "胜" : "败"}</span>
             <span class="mini-badge">${roleTag} · ${timeStr}</span>
           </div>
-          <div class="stage-sub">${r.summary_text}</div>
+          <div class="stage-sub">${escapeHtml(r.summary_text)}</div>
         </div>
         <div class="record-actions">
           <button class="btn-replay" data-idx="${idx}">📺 回放</button>
@@ -340,15 +344,23 @@ function renderArsenal(p) {
   }).join("");
 }
 
+function refreshStageUses() {
+  if (sock.ws?.readyState !== WebSocket.OPEN) return;
+  sock.send("C2S_CounterList", { counter_id: 1, scope_ids: PVE_STAGES.map(st => st.id) });
+}
+
 function renderStages(p) {
   const list = $("stage-list");
   const maxUnlocked = p.pve_max_cleared + 1;
   list.innerHTML = PVE_STAGES.map((st) => {
     const cleared = st.id <= p.pve_max_cleared;
     const locked = st.id > maxUnlocked;
+    const uses = state.stageUses.get(st.id);
+    const exhausted = uses && !uses.free_left && !uses.paid_left;
+    const paid = uses && !uses.free_left && uses.paid_left > 0;
     return `
       <div class="stage-row ${locked ? "locked" : ""} ${cleared ? "cleared" : ""}">
-        <div class="stage-avatar">${animalSVG(st.species_id, "idle")}</div>
+        <div class="stage-avatar">${tuantuanPortrait}</div>
         <div class="stage-info">
           <div class="stage-title">
             <span class="stage-num">第${st.id}关</span> ${st.name}
@@ -356,9 +368,10 @@ function renderStages(p) {
             ${cleared ? '<span class="tag-cleared">已通关</span>' : ""}
           </div>
           <div class="stage-sub">${st.tag} · HP ${st.hp} · 胜 +${st.win_exp} EXP${!cleared ? `（首通 +${st.first_exp}）` : ""}</div>
+          ${!locked && uses ? `<div class="stage-sub">${state.stagePeriod}剩余 · 免费 ${uses.free_left} 次 · 付费 ${uses.paid_left} 次</div>` : ""}
         </div>
-        <button class="btn-fight" data-stage="${st.id}" ${locked ? "disabled" : ""}>
-          ${locked ? "🔒 未解锁" : "⚔️ 开打 (-10体)"}
+        <button class="btn-fight" data-stage="${st.id}" ${locked || exhausted ? "disabled" : ""}>
+          ${locked ? "🔒 未解锁" : exhausted ? "次数已用完" : paid ? "付费挑战" : "⚔️ 开打 (-10体)"}
         </button>
       </div>
     `;
@@ -368,9 +381,17 @@ function renderStages(p) {
     btn.onclick = () => {
       if (state.busy) return;
       const stageId = Number(btn.dataset.stage);
+      const uses = state.stageUses.get(stageId);
+      const req = { stage_id: stageId };
+      if (uses && !uses.free_left) {
+        const price = state.stagePrice;
+        if (!price || !uses.paid_left) return;
+        if (!window.confirm(`第${stageId}关免费次数已用完。消耗 ${price.quantity} ${price.name} 和 10 体力挑战一次？`)) return;
+        req.confirmed_cost = { item_id: price.item_id, quantity: price.quantity };
+      }
       state.busy = true;
       try {
-        sock.send("C2S_PveChallenge", { stage_id: stageId });
+        sock.send("C2S_PveChallenge", req);
       } catch (e) {
         state.busy = false;
         toast(e.message, "error");
@@ -380,22 +401,69 @@ function renderStages(p) {
 }
 
 // ==================== 战斗演出与结算 ====================
-async function handleBattleResult(payload, isPvp = false) {
-  const modal = $("battle-modal");
-  const resultBox = $("battle-result");
-  resultBox.classList.add("hidden");
-  modal.classList.remove("hidden");
+async function playBattle(replay, practice = false) {
+  $("battle-result").classList.add("hidden");
+  $("btn-replay-practice").classList.toggle("hidden", !practice);
+  $("battle-modal").classList.remove("hidden");
+  document.querySelector("main").inert = true;
   $("btn-skip").disabled = false;
+  $("btn-speed").focus();
+  try {
+    director = createDirector();
+    director.setSpeed(battleSpeed);
+    await director.play(replay);
+  } catch (err) {
+    if (practice) throw err;
+    console.error(err);
+    toast("动画加载失败，已直接显示战报结果", "error");
+  } finally {
+    $("btn-skip").disabled = true;
+  }
+}
 
-  await director.play(payload.replay);
+function closeBattle() {
+  director?.destroy();
+  director = null;
+  $("battle-modal").classList.add("hidden");
+  document.querySelector("main").inert = false;
+  if (state.profile) openUpgradeModalIfNeeded();
+  else $("btn-practice").focus();
+}
+
+async function playPractice() {
+  if (state.profile || state.busy || director) return;
+  const id = Number($("practice-prop").value);
+  const replay = practiceFor(id);
+  try {
+    await playBattle(replay, true);
+  } catch (err) {
+    closeBattle();
+    console.error(err);
+    toast("试玩加载失败，请刷新后重试", "error");
+    return;
+  }
+  $("result-title").textContent = id ? WEAPONS[id].name : `${replay.attacker.name}赢啦！`;
+  $("result-title").className = "win";
+  $("result-detail").textContent = id ? "道具试招 · 伤害仅供演示" : "本场为离线试玩，无消耗和奖励。";
+  $("btn-close-battle").textContent = "返回首页";
+  $("battle-result").classList.remove("hidden");
+}
+
+async function handleBattleResult(payload, isPvp = false) {
+  await playBattle(payload.replay);
 
   // 更新大厅数据并展示结算
   state.profile = payload.profile;
   state.busy = false;
   renderLobby();
-  if (isPvp) {
-    sock.send("C2S_BattleRecordList", {});
-    if (state.activeTab === "pvp") sock.send("C2S_PvpTargetList", { refresh: false });
+  // 播放期间若掉线，仍可查看服务端已下发的结果并关闭窗口。
+  if (sock.ws?.readyState === WebSocket.OPEN) {
+    sock.send("C2S_ItemList", {});
+    if (!isPvp) refreshStageUses();
+    if (isPvp) {
+      sock.send("C2S_BattleRecordList", {});
+      if (state.activeTab === "pvp") sock.send("C2S_PvpTargetList", { refresh: false });
+    }
   }
 
   const rw = payload.reward;
@@ -412,28 +480,24 @@ async function handleBattleResult(payload, isPvp = false) {
     <div>获得经验：<b>+${rw.exp_gained.toString()} EXP</b> ${rw.first_clear ? '<span class="badge-first">首通奖励!</span>' : ""}${isRevenge && won ? '<span class="badge-first">复仇加成 +15!</span>' : ""}</div>
     ${leveledUp ? `<div class="lv-up-line">🎉 升级啦！Lv.${rw.level_before} → Lv.${rw.level_after}${rw.stamina_refilled ? "（体力已回满 100！）" : ""}</div>` : ""}
   `;
+  const gains = document.createElement("div");
+  gains.textContent = rw.items.map(item => `${item.name} +${item.quantity}`).join(" · ");
+  if (rw.items_capped) gains.append("（部分物品已达上限）");
+  $("result-detail").append(gains);
   $("btn-close-battle").textContent =
     state.profile.pending_upgrade?.remaining_count > 0 ? "🎁 立即开启升级三选一盲盒！" : "返回大厅";
-  resultBox.classList.remove("hidden");
-  $("btn-skip").disabled = true;
+  $("battle-result").classList.remove("hidden");
 }
 
 async function handleReplayPlayback(replay) {
-  const modal = $("battle-modal");
-  const resultBox = $("battle-result");
-  resultBox.classList.add("hidden");
-  modal.classList.remove("hidden");
-  $("btn-skip").disabled = false;
-
-  await director.play(replay);
+  await playBattle(replay);
   state.busy = false;
 
   $("result-title").textContent = "📺 战报回放结束";
   $("result-title").className = "win";
-  $("result-detail").innerHTML = `<div>${replay.attacker.name} VS ${replay.defender.name} · 胜者：<b>${replay.winner_side === 1 ? replay.attacker.name : replay.defender.name}</b></div>`;
+  $("result-detail").innerHTML = `<div>${escapeHtml(replay.attacker.name)} VS ${escapeHtml(replay.defender.name)} · 胜者：<b>${escapeHtml(replay.winner_side === 1 ? replay.attacker.name : replay.defender.name)}</b></div>`;
   $("btn-close-battle").textContent = "关闭回放";
-  resultBox.classList.remove("hidden");
-  $("btn-skip").disabled = true;
+  $("battle-result").classList.remove("hidden");
 }
 
 // ==================== 升级三选一盲盒弹窗 ====================
@@ -473,10 +537,8 @@ function renderUpgradeModal() {
 }
 
 // ==================== 初始化绑定 ====================
-window.addEventListener("DOMContentLoaded", () => {
-  initSpeciesPicker();
-
-  director = new BattleDirector({
+function createDirector() {
+  return new BattleDirector({
     stage: $("battle-stage"),
     fxLayer: $("fx-layer"),
     banner: $("stage-banner"),
@@ -499,8 +561,31 @@ window.addEventListener("DOMContentLoaded", () => {
     hpTxtL: $("hp-txt-left"),
     hpTxtR: $("hp-txt-right"),
   });
+}
 
-  $("btn-login").onclick = doLogin;
+window.addEventListener("DOMContentLoaded", () => {
+  $("input-ws").value = gameEndpoint(window.location.href);
+  $("hero-avatar").innerHTML = tuantuanPortrait;
+
+  $("login-form").onsubmit = (event) => {
+    event.preventDefault();
+    doLogin();
+  };
+  const picker = $("practice-prop");
+  const intro = $("practice-desc").textContent;
+  for (const item of Object.values(WEAPONS)) {
+    picker.querySelector("optgroup").append(new Option(item.name,item.id));
+  }
+  picker.onchange = () => {
+    const item = WEAPONS[picker.value];
+    $("practice-desc").textContent = item ? item.flavor : intro;
+    $("btn-practice").textContent = item ? "▶ 单件试招" : "▶ 试玩团团";
+  };
+  $("btn-practice").onclick = playPractice;
+  $("btn-replay-practice").onclick = () => {
+    closeBattle();
+    playPractice();
+  };
   $("btn-open-upgrade").onclick = openUpgradeModalIfNeeded;
   $("tab-pve").onclick = () => switchTab("pve");
   $("tab-pvp").onclick = () => switchTab("pvp");
@@ -514,20 +599,25 @@ window.addEventListener("DOMContentLoaded", () => {
   $("btn-refresh").onclick = () => {
     if (state.profile) sock.send("C2S_FighterInfo", {});
   };
+  $("btn-items").onclick = () => {
+    if (state.profile) sock.send("C2S_ItemList", {});
+  };
   $("btn-mute").onclick = () => {
     sfx.muted = !sfx.muted;
     $("btn-mute").textContent = sfx.muted ? "🔇 音效关" : "🔊 音效开";
   };
   $("btn-speed").onclick = () => {
-    const next = director.speed === 1 ? 2 : 1;
-    director.setSpeed(next);
-    $("btn-speed").textContent = `${next}x 倍速`;
+    battleSpeed = battleSpeed === 1 ? 2 : 1;
+    director?.setSpeed(battleSpeed);
+    $("btn-speed").textContent = `${battleSpeed}x 倍速`;
   };
   $("btn-skip").onclick = () => director.requestSkip();
-  $("btn-close-battle").onclick = () => {
-    $("battle-modal").classList.add("hidden");
-    openUpgradeModalIfNeeded();
-  };
+  $("btn-close-battle").onclick = closeBattle;
 
   state.staminaTimer = setInterval(updateStaminaDisplay, 1000);
+  const companion = $("companion");
+  const meadow = createMeadow(companion.clientWidth / companion.clientHeight);
+  meadow.setAttribute("aria-hidden", "true");
+  companion.prepend(meadow);
+  greet(companion.querySelector(".companion-art")).catch(e => console.warn("团团待机使用静态立绘", e));
 });

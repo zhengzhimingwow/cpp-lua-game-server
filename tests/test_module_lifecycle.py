@@ -47,6 +47,28 @@ end
 '''
 
 
+def check_default_entry(game_server):
+    # CTest 的工作目录是构建目录。省略脚本参数，不向临时目录复制脚本。
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GAME_")}
+    env["GAME_LISTEN_HOST"] = HOST
+    with socket.socket() as probe:
+        probe.bind((HOST, 0))
+        address = probe.getsockname()
+    with subprocess.Popen([game_server, "startup_test", str(address[1])], env=env) as server:
+        try:
+            with websocket(server, address):
+                pass
+        finally:
+            if server.poll() is None:
+                server.terminate()
+            try:
+                code = server.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                raise
+        assert code == 0, code
+
+
 def run_case(game_server, fail_hook):
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -104,6 +126,7 @@ def run_case(game_server, fail_hook):
 
 
 if __name__ == "__main__":
+    check_default_entry(sys.argv[1])
     for failure in ("", "start", "shutdown"):
         run_case(sys.argv[1], failure)
     print("=== ALL MODULE LIFECYCLE TESTS PASSED ===")

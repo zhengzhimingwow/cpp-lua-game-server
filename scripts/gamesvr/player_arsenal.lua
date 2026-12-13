@@ -1,4 +1,5 @@
 -- 玩家永久武器库与技能库：登录时按 UID 批量读取，新增领悟先落库确认再更新内存。
+local PlayerModule = require("config.enums").PlayerModule
 local async = require("common.async")
 local cfg = require("config.brawl_cfg")
 local PlayerModules = require("common.player_modules")
@@ -44,7 +45,7 @@ function M.on_player_load(p, data, timeout_ms)
 end
 
 function M.get(user_id)
-    return PlayerModules.get(user_id, "arsenal")
+    return PlayerModules.get(user_id, PlayerModule.ARSENAL)
 end
 
 function M.has(user_id, entry_id)

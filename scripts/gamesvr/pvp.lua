@@ -1,5 +1,5 @@
 -- ============================================================================
--- 《都市国潮猫猫大乱斗》M2 异步 PvP、防守快照、战报落库与一键复仇
+-- 《都市搞笑动物大乱斗》M2 异步 PvP、防守快照、战报落库与一键复仇
 -- ============================================================================
 
 local async = require("common.async")
@@ -7,9 +7,14 @@ local PlayerModules = require("common.player_modules")
 local Event = require("common.event")
 local EVENT = require("gamesvr.events")
 local cfg = require("config.brawl_cfg")
+local enums = require("config.enums")
+local PlayerModule, ItemReason = enums.PlayerModule, enums.ItemReason
+local CounterID = cfg.CounterID
 local PlayerBase = require("gamesvr.player_base")
 local PlayerFighter = require("gamesvr.player_fighter")
 local PlayerArsenal = require("gamesvr.player_arsenal")
+local items = require("gamesvr.player_items")
+local counters = require("gamesvr.player_counters")
 local engine = require("gamesvr.brawl_engine")
 
 local M = {}
@@ -20,16 +25,16 @@ end
 
 local PVP_STAMINA_COST = 10
 local REVENGE_STAMINA_COST = 5
-local DAILY_TARGET_LIMIT = 3
 local REFRESH_COOLDOWN_SEC = 10
 local REVENGE_VALID_SEC = 86400
 local TARGET_LIST_SIZE = 6
 local RECORD_LIST_LIMIT = 30
 
 local BOT_NAMES = {
-    "楼下抢食橘座", "深夜跑酷奶牛", "工位摸鱼狸花", "公园领舞白猫",
-    "小区巡逻黑猫", "外卖盒守护三花", "天台晒太阳肥橘", "早高峰挤门奶牛",
-    "茶水间八卦狸花", "广场音响霸主白", "便利店蹲点黑猫", "空调房钉子户三花",
+    "外卖盒守护者", "空调房钉子户", "香蕉搬运工", "天台晒太阳",
+    "工位摸鱼王", "茶水间情报员", "深夜跑酷高手", "早高峰挤门侠",
+    "公园领舞员", "广场音响霸主", "小区巡逻员", "便利店常客",
+    "草地追星小象", "捉迷藏冠军团团",
 }
 
 local function parse_csv_ints(csv)
@@ -47,22 +52,6 @@ local function join_csv_ints(list)
     local parts = {}
     for i, v in ipairs(list) do parts[i] = tostring(v) end
     return table.concat(parts, ",")
-end
-
--- 次数属于发起挑战的角色，同日重登继续使用。对手列表、刷新冷却和操作锁只属于本次登录。
-function M.on_player_day(p, _, today)
-    local daily = p.resident.pvp_daily
-    if daily and daily.date < today then p.resident.pvp_daily = nil end
-end
-
-local function daily_counts(p)
-    local today = cpp.get_date_int()
-    local daily = p.resident.pvp_daily
-    if not daily or daily.date < today then
-        daily = {date = today, counts = {}}
-        p.resident.pvp_daily = daily
-    end
-    return daily.counts
 end
 
 -- 快照属于常驻玩家，匹配索引只引用玩家，不复制防守数据。
@@ -123,7 +112,7 @@ local function publish_snapshot(uid, now)
         user_id = uid,
         server_id = PlayerBase.get(uid, "server_id") or 1,
         name = PlayerBase.get(uid, "name") or "",
-        species_id = PlayerBase.get(uid, "species_id") or 2,
+        species_id = PlayerBase.get(uid, "species_id") or cfg.CONST.TUANTUAN_ID,
         level = PlayerBase.get(uid, "level") or 1,
         combat_power = PlayerBase.get(uid, "combat_power"),
         base_hp_max = f.base_hp_max,
@@ -172,12 +161,11 @@ M.events = {
     [EVENT.UPGRADE_CHOSEN] = function(uid, _, now) publish_snapshot(uid, now) end,
 }
 
--- 按确定性 bot_seed 和参考等级生成街头路人猫机器人快照
+-- 按确定性 bot_seed 和参考等级生成机器人快照
 function M.build_bot_spec(bot_seed, ref_level)
     local rng = engine.new_rng(bot_seed * 2654435761 + 17)
     local lv = math.max(1, math.min(cfg.CONST.MAX_LEVEL, (ref_level or 1) + rng:range(-1, 1)))
-    local species_id = rng:range(1, 6)
-    local sp = cfg.SPECIES[species_id]
+    local sp = cfg.SPECIES[cfg.CONST.TUANTUAN_ID]
     local name = BOT_NAMES[rng:range(1, #BOT_NAMES)]
 
     local hp = sp.init_hp + (lv - 1) * 14
@@ -224,7 +212,7 @@ function M.build_bot_spec(bot_seed, ref_level)
         bot_seed = bot_seed,
         is_bot = true,
         name = name,
-        species_id = species_id,
+        species_id = sp.species_id,
         level = lv,
         combat_power = power,
         base_hp_max = hp,
@@ -293,7 +281,7 @@ local function generate_targets(uid, my_sid, my_level, now, refresh)
     for _, s in ipairs(near) do push_real(s) end
     for _, s in ipairs(far) do push_real(s) end
 
-    -- 真实玩家不足 6 名时自动以街头猫机器人补齐
+    -- 真实玩家不足 6 名时自动以机器人补齐
     local slot = 0
     while #targets < TARGET_LIST_SIZE do
         slot = slot + 1
@@ -312,11 +300,12 @@ local function generate_targets(uid, my_sid, my_level, now, refresh)
     return targets
 end
 
-local function decorate_targets(counts, list)
+local function decorate_targets(uid, list)
     local out = {}
     for i, t in ipairs(list) do
         -- 真人目标优先读取最新快照，展示实时等级与战力
         local snap = (not t.is_bot) and snapshot(t.target_uid) or nil
+        local used = not t.is_bot and counters.get(uid, CounterID.PVP_TARGET, t.target_uid)
         out[i] = {
             target_uid = t.target_uid,
             bot_seed = t.bot_seed,
@@ -325,8 +314,8 @@ local function decorate_targets(counts, list)
             species_id = snap and snap.species_id or t.species_id,
             level = snap and snap.level or t.level,
             combat_power = snap and snap.combat_power or t.combat_power,
-            today_attacked = counts[t.target_uid] or 0,
-            daily_limit = DAILY_TARGET_LIMIT,
+            period_attacked = used and used.free_used or 0,
+            period_limit = used and cfg.COUNTERS[CounterID.PVP_TARGET].free_limit or 0,
         }
     end
     return out
@@ -340,7 +329,7 @@ function M.target_list(sess, req)
     if not p or not PlayerFighter.row(uid) then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
 
     local now = cpp.now_sec()
-    local data = p.modules.pvp
+    local data = p.modules[PlayerModule.PVP]
     local next_at = data.next_refresh_at or 0
     if req.refresh then
         if now < next_at then
@@ -359,7 +348,7 @@ function M.target_list(sess, req)
     end
 
     return "S2C_PvpTargetList", {
-        targets = decorate_targets(daily_counts(p), data.targets),
+        targets = decorate_targets(uid, data.targets),
         next_refresh_at = now < next_at and next_at or 0,
     }
 end
@@ -392,13 +381,19 @@ local function make_summary_texts(replay, is_revenge)
         end
     else
         atk_text = string.format("你挑衅【%s】反被【%s】拍翻，灰头土脸撤退了！", d_name, tool)
-        def_text = string.format("【%s】上门找茬，反被你的【%s】轻松教做猫！", a_name, tool)
+        def_text = string.format("【%s】上门找茬，反被你的【%s】轻松击退！", a_name, tool)
     end
     return atk_text, def_text
 end
 
 local function send_error(conn_id, msg_id, code)
     cpp.send_proto(conn_id, "S2C_Error", { request_id = msg_id, code = code })
+end
+
+local function counter_error(why)
+    if why == "limit" then return cpp.ErrorCode.ERROR_PVP_TARGET_LIMIT end
+    if why == "inactive" then return cpp.ErrorCode.ERROR_COUNTER_INACTIVE end
+    return cpp.ErrorCode.ERROR_INTERNAL
 end
 
 -- C2S_PvpChallenge：支持普通异步乐斗（10 体力）与战报一键复仇（5 体力）
@@ -409,7 +404,7 @@ function M.pvp_challenge(sess, req, conn_id)
     local f = PlayerFighter.row(uid)
     local a = PlayerArsenal.get(uid)
     if not p or not f or not a then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-    if p.modules.brawl.upgrade_in_flight or p.modules.pvp.in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+    if p.modules[PlayerModule.BRAWL].upgrade_in_flight or p.modules[PlayerModule.PVP].in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
 
     -- 强制先选完升级三选一盲盒
     if cfg.CONST.FORCE_PICK_BEFORE_BATTLE and f.pending_pick_cnt > 0 then
@@ -434,9 +429,8 @@ function M.pvp_challenge(sess, req, conn_id)
             if not snapshot(tuid) then
                 return cpp.ErrorCode.ERROR_TARGET_NOT_FOUND
             end
-            if (daily_counts(p)[tuid] or 0) >= DAILY_TARGET_LIMIT then
-                return cpp.ErrorCode.ERROR_PVP_TARGET_LIMIT
-            end
+            local ok, why = counters.check(uid, CounterID.PVP_TARGET, tuid, 1)
+            if not ok then return counter_error(why) end
         elseif tuid < 0 or bseed <= 0 then
             return cpp.ErrorCode.ERROR_INVALID_ARGUMENT
         end
@@ -445,8 +439,8 @@ function M.pvp_challenge(sess, req, conn_id)
     local pvp_guard = { __close = function(g) g.data.in_flight = nil end }
 
     local started = async.run(conn_id, function()
-        p.modules.pvp.in_flight = true
-        local guard <close> = setmetatable({ data = p.modules.pvp }, pvp_guard)
+        p.modules[PlayerModule.PVP].in_flight = true
+        local guard <close> = setmetatable({ data = p.modules[PlayerModule.PVP] }, pvp_guard)
 
         local my_sid = PlayerBase.get(uid, "server_id") or 1
         local my_lv = PlayerBase.get(uid, "level") or 1
@@ -557,13 +551,18 @@ function M.pvp_challenge(sess, req, conn_id)
         local won = replay.winner_side == 1
         local exp_gained = won and (30 + (is_revenge and 15 or 0)) or 12
         if not is_revenge and target_uid > 0 then
-            local counts = daily_counts(p)
-            counts[target_uid] = (counts[target_uid] or 0) + 1
+            -- 发号等待期间可能跨天或热更额度，提交前再次检查。
+            local ok, why = counters.use(uid, CounterID.PVP_TARGET, target_uid, 1)
+            if not ok then
+                send_error(conn_id, cpp.MessageId.C2S_PvpChallenge, counter_error(why))
+                return
+            end
         end
 
         local reward, profile = brawl.settle_battle_exp(
             uid, exp_gained, new_stamina, new_stamina_ts, now_ts, rng, nil
         )
+        reward.items, reward.items_capped = items.battle(uid, won, false, is_revenge and ItemReason.REVENGE or ItemReason.PVP)
         -- 在第一次等待战报写入前通知，断线取消后续协程也不会漏掉已结算的对局。
         Event.emit(EVENT.PVP_SETTLED, uid, target_uid, replay_id, won, is_revenge, now_ts)
 

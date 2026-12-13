@@ -4,6 +4,9 @@
 
 local brawl = require("gamesvr.brawl")
 local pvp = require("gamesvr.pvp")
+local items = require("gamesvr.player_items")
+local counters = require("gamesvr.player_counters")
+local behavior = require("gamesvr.player_behavior")
 local M = {}
 
 function M.on_start()
@@ -40,6 +43,32 @@ end
 
 function M.C2S_FighterInfo(sess)
     return brawl.fighter_info(sess)
+end
+
+function M.C2S_ItemList(sess)
+    if not sess.user_id then return cpp.ErrorCode.ERROR_NOT_LOGGED_IN end
+    local list = items.list(sess.user_id)
+    if not list then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+    return "S2C_ItemList", {items = list}
+end
+
+function M.C2S_BehaviorList(sess, req)
+    if not sess.user_id then return cpp.ErrorCode.ERROR_NOT_LOGGED_IN end
+    local entries, why = behavior.list(sess.user_id, req.rule_ids)
+    if not entries then
+        return why == "offline" and cpp.ErrorCode.ERROR_PLAYER_BUSY or cpp.ErrorCode.ERROR_INVALID_ARGUMENT
+    end
+    return "S2C_BehaviorList", {entries = entries}
+end
+
+function M.C2S_CounterList(sess, req)
+    if not sess.user_id then return cpp.ErrorCode.ERROR_NOT_LOGGED_IN end
+    local list, why = counters.list(sess.user_id, req.counter_id, req.scope_ids)
+    if not list then
+        if why == "inactive" then return cpp.ErrorCode.ERROR_COUNTER_INACTIVE end
+        return why == "offline" and cpp.ErrorCode.ERROR_PLAYER_BUSY or cpp.ErrorCode.ERROR_INVALID_ARGUMENT
+    end
+    return "S2C_CounterList", list
 end
 
 function M.C2S_PveChallenge(sess, req)

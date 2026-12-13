@@ -5,10 +5,8 @@ local Event = require("common.event")
 local EVENT = require("gamesvr.events")
 local PlayerModules = require("common.player_modules")
 local PlayerBase = require("gamesvr.player_base")
-local PlayerWallet = require("gamesvr.player_wallet")
 local PlayerFighter = require("gamesvr.player_fighter")
 local PlayerArsenal = require("gamesvr.player_arsenal")
-local cfg = require("config.brawl_cfg")
 local M = {}
 
 function M.on_init()
@@ -33,17 +31,13 @@ local function initial_combat_power(fighter, arsenal)
     return fighter.base_hp_max + (fighter.base_str + fighter.base_agi + fighter.base_spd) * 12 + weapon_cnt * 40
 end
 
--- species_id 可选，默认 3（社畜狸花猫）。
-function M.create(server_id, account, name, species_id, timeout_ms)
-    local sid = species_id or 3
-    if not cfg.SPECIES[sid] then return false, "invalid_species", 0 end
+function M.create(server_id, account, name, timeout_ms)
     local now = cpp.now_sec()
-    local wallet = PlayerWallet.new_row(now)
-    local fighter = PlayerFighter.new_row(sid, now)
+    local fighter = PlayerFighter.new_row(now)
     local arsenal = PlayerArsenal.new_init_rows(now)
-    local base = PlayerBase.new_row(server_id, account, name, now, sid, initial_combat_power(fighter, arsenal))
+    local base = PlayerBase.new_row(server_id, account, name, now, initial_combat_power(fighter, arsenal))
     local ok, id, errno = async.await(function(done)
-        return cpp.db_insert_user(base, wallet, fighter, arsenal, done)
+        return cpp.db_insert_user(base, fighter, arsenal, done)
     end, timeout_ms)
     if not ok then return false, id or "db_error", errno or 0 end
     return true, id, 0

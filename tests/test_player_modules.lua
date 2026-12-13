@@ -1,8 +1,11 @@
+local ItemReason = require("config.enums").ItemReason
+local ItemID = require("config.brawl_cfg").ItemID
 -- 使用真实入口、协程和自动存盘，控制读写回包到达时间。
 local async = require("common.async")
 local player = require("gamesvr.player")
 local base = require("gamesvr.player_base")
-local wallet = require("gamesvr.player_wallet")
+local items = require("gamesvr.player_items")
+local counters = require("gamesvr.player_counters")
 local fighter = require("gamesvr.player_fighter")
 local arsenal = require("gamesvr.player_arsenal")
 local brawl = require("gamesvr.brawl")
@@ -13,8 +16,9 @@ local today, now = 20261212, 1700000000
 local a, b = 9007199254740993, 9007199254740994
 cpp.db_enabled = true
 cpp.get_date_int = function() return today end
+cpp.now_sec = function() return now end
 for id, uid in ipairs({a, b}) do
-    local row = base.new_row(1, "user" .. id, "player" .. id, now, 3, 100)
+    local row = base.new_row(1, "user" .. id, "player" .. id, now, 100)
     row.user_id = uid
     base.register(row)
     OnDefenseSnapshot(row)
@@ -23,22 +27,28 @@ end
 
 local pause, finish, writes = false, nil, {}
 cpp.db_load_record = function(name, key, done)
-    local row
-    if name == "d_user_wallet" then
-        row = wallet.new_row(now)
-    else
-        assert(name == "d_user_fighter")
-        row = fighter.new_row(3, now)
-    end
+    assert(name == "d_user_fighter")
+    local row = fighter.new_row(now)
     row.user_id = key.user_id
     done(true, row, 0)
     return true
 end
+local stored = {}
+cpp.db_load_behaviors = function(_, done) done(true, {}, 0); return true end
+cpp.db_load_counters = function(uid, done)
+    done(true, stored[uid] or {}, 0)
+    return true
+end
+cpp.db_load_items = function(_, done) done(true, {}, 0); return true end
 cpp.db_load_arsenal = function(_, done)
     if pause then finish = done else done(true, arsenal.new_init_rows(now), 0) end
     return true
 end
 cpp.db_save_record = function(name, key, fields, done)
+    if name == "d_user_counter" then
+        stored[key.user_id] = {{user_id = key.user_id, counter_id = key.counter_id, scope_id = key.scope_id,
+            period_id = fields.period_id, reset_at = fields.reset_at, free_used = fields.free_used, paid_used = fields.paid_used}}
+    end
     writes[#writes + 1] = {name = name, uid = key.user_id, fields = fields, done = done}
     return true
 end
@@ -55,14 +65,14 @@ local function clean()
     assert(async.pending() == 0)
 end
 
--- 第四个模块挂起时，前面三个存盘句柄只属于未发布的实例。
+-- 武库加载挂起时，前面两个存盘句柄只属于未发布的实例。
 local trace = {}
 local function mark(value) trace[#trace + 1] = value end
 local function expect(expected)
     assert(table.concat(trace, ",") == expected, table.concat(trace, ","))
     trace = {}
 end
-for key, mod in pairs({base = base, wallet = wallet, fighter = fighter, arsenal = arsenal}) do
+for key, mod in pairs({base = base, fighter = fighter, arsenal = arsenal}) do
     mod.on_player_release = function(p, data)
         assert(p.modules[key] == data)
         mark(key)
@@ -74,14 +84,14 @@ local metrics = monitor.snapshot()
 assert(metrics.sessions == 2 and metrics.loading == 1 and metrics.online == 0 and metrics.async_pending == 1)
 assert(login(2, a)[2] == "player_busy")
 OnClose(1, "cancel")
-expect("arsenal,fighter,wallet,base")
+expect("arsenal,fighter,base")
 clean()
 OnConnect(1, "reused")
 pause = false
 local original = arsenal.on_player_load
 arsenal.on_player_load = function() error("expected load failure") end
 assert(login(1, a)[2] == "load_error")
-expect("arsenal,fighter,wallet,base")
+expect("arsenal,fighter,base")
 clean()
 arsenal.on_player_load = original
 
@@ -90,21 +100,31 @@ assert(login(1, a)[1] and login(2, b)[1])
 local first, second = player.get(a), player.get(b)
 finish(true, {{entry_type = 1, entry_id = 9999}}, 0)
 assert(not arsenal.has(a, 9999))
-for _, key in ipairs({"base", "wallet", "fighter", "arsenal", "brawl", "pvp"}) do
+for _, key in ipairs({"base", "fighter", "arsenal", "items", "counters", "behavior", "brawl", "pvp"}) do
     assert(first.modules[key] and second.modules[key] and first.modules[key] ~= second.modules[key])
 end
 assert(first.modules.base.record.row == first.resident.base)
-assert(first.modules.wallet.record.group.owner == first)
-assert(wallet.update(a, {gold = 10}) and wallet.get(b, "gold") == 0)
+local empty = items.list(a)
+assert(#empty == 1 and empty[1].item_id == 1 and empty[1].quantity == 0)
+-- 零数量展示仅取决于配置，读取不会创建存盘记录。
+local raw = cpp.config_tables()
+for _, row in ipairs(raw.s_item) do row.show_zero = row.item_id == 3002 and 1 or 0 end
+assert(OnConfigReload(raw))
+empty = items.list(a)
+assert(#empty == 1 and empty[1].item_id == 3002 and empty[1].quantity == 0)
+assert(not next(first.modules.items.records))
+assert(OnConfigReload(cpp.config_tables()))
+assert(items.grant(a, {{item_id = ItemID.GOLD, quantity = 10}}, ItemReason.QUEST) and items.get(b, ItemID.GOLD) == 0)
+assert(first.modules.items.records[1].group.owner == first)
 assert(fighter.update(a, {stamina = 77}) and fighter.get(b, "stamina") ~= 77)
 metrics = monitor.snapshot()
 assert(metrics.online == 2 and metrics.loading == 0 and metrics.dirty == 2 and metrics.async_pending == 0)
 first.modules.pvp.next_refresh_at = 123
-first.resident.pvp_daily = {date = today, counts = {[b] = 3}}
-assert(not second.modules.pvp.next_refresh_at and not second.resident.pvp_daily)
-local held = first.modules.wallet
+assert(counters.use(a, 2, b, 3))
+assert(not second.modules.pvp.next_refresh_at and counters.get(b, 2, a).free_left == 3)
+local held = first.modules.items
 assert(G.reload("*"))
-assert(player.get(a) == first and first.modules.wallet == held and wallet.get(a, "gold") == 10)
+assert(player.get(a) == first and first.modules.items == held and items.get(a, ItemID.GOLD) == 10)
 assert(first.modules.pvp.next_refresh_at == 123)
 
 -- 下线通知逆序、异常隔离。最后一条确认前拒绝重登和在线访问。
@@ -114,20 +134,22 @@ pvp.on_player_logout = function(p, data, reason)
     error("expected logout failure")
 end
 pvp.on_player_release = function(p)
-    if p.modules.wallet == held then mark("release.pvp") end
+    if p.modules.items == held then mark("release.pvp") end
 end
 base.on_player_release = function() mark("release.base") end
 OnClose(1, "quit")
 metrics = monitor.snapshot()
-assert(metrics.sessions == 1 and metrics.online == 1 and metrics.closing == 1 and metrics.dirty == 2)
+assert(metrics.sessions == 1 and metrics.online == 1 and metrics.closing == 1 and metrics.dirty == 3)
 expect("logout.pvp,logout.brawl")
-assert(#writes == 2 and not player.get(a) and not wallet.update(a, {gold = 1}))
-assert(state.players[a] == first and first.modules.wallet == held)
+assert(#writes == 3 and not player.get(a) and not items.grant(a, {{item_id = ItemID.GOLD, quantity = 1}}, ItemReason.QUEST))
+assert(state.players[a] == first and first.modules.items == held)
 OnConnect(1, "again")
 writes[1].done(true, 1, 0)
 assert(login(1, a)[2] == "player_busy")
 expect("")
 writes[2].done(true, 1, 0)
+assert(login(1, a)[2] == "player_busy")
+writes[3].done(true, 1, 0)
 expect("release.pvp,release.base")
 assert(not next(first.modules) and not state.players[a])
 metrics = monitor.snapshot()
@@ -146,13 +168,13 @@ assert(login(1, a)[1])
 expect("login.base,login.pvp")
 local current = player.get(a)
 assert(current ~= first and current.resident == first.resident)
-assert(current.modules.wallet ~= held and not current.modules.pvp.next_refresh_at)
+assert(current.modules.items ~= held and not current.modules.pvp.next_refresh_at)
 assert(pvp.pvp_challenge(state.sessions[1], {target_uid = b}, 1) == cpp.ErrorCode.ERROR_PVP_TARGET_LIMIT)
 OnClose(2, "offline")
-today = 20261213
+today, now = 20261213, now + 86400
 for _ = 1, 2 do OnDay({year = 2026, month = 12, day = 13, weekday = 7}) end
 expect("day." .. a)
-assert(not current.resident.pvp_daily)
+assert(counters.get(a, 2, b).free_left == 3)
 OnConnect(2, "next day")
 assert(login(2, b)[1])
 expect("day." .. b .. ",login.base,login.pvp")

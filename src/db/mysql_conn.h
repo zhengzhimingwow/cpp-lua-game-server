@@ -30,8 +30,10 @@ class SqlTemplate {
 public:
     template <std::size_t N>
     consteval SqlTemplate(const char (&sql)[N]) : text_(std::string_view(sql, N - 1)) {
-        if (sql[N - 1] != '\0' || Text().find('\0') != std::string_view::npos) {
-            throw "Invalid SQL template";
+        // 直接检查输入，避免 GCC 13 在常量求值时对构造中的 variant 调用 get_if。
+        if (sql[N - 1] != '\0') throw "Invalid SQL template";
+        for (std::size_t i = 0; i + 1 < N; ++i) {
+            if (sql[i] == '\0') throw "Invalid SQL template";
         }
     }
 
@@ -91,7 +93,7 @@ struct QueryResult {
 //
 // 防注入规则：
 // 1. GameSvr 和 World 共用 Execute / Query，所有动态值一律用 ? 占位：
-//      conn.Execute("UPDATE d_user_wallet SET gold = gold + ? WHERE user_id = ?", {delta, uid});
+//      conn.Execute("UPDATE d_user_item SET quantity = ? WHERE user_id = ? AND item_id = ?", {n, uid, id});
 // 2. 仅使用代码预定义的模板或 SnapshotPlan 根据已登记表和列生成的模板。连接不开启多语句模式。
 // 3. 模板禁止字符串字面量、反斜杠、注释和分号。发送前检查操作类型与占位符数量。
 class MysqlConn {

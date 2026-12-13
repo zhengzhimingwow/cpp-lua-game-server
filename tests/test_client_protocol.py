@@ -292,6 +292,11 @@ def exercise(sock, reader, protoc, server, work):
     check_pong(sent_ms)
     check_echo(b"hi\x00\xff", 14)
 
+    # 未启用数据库时连接和心跳仍然可用，登录需返回可区分的错误。
+    login = codec("encode", "C2S_DevLogin", b'server_id: 1 account: "offline" name: "tuantuan"')
+    sock.sendall(frame(message(2001, login)))
+    check_error(2001, "ERROR_DB_DISABLED")
+
     sock.sendall(frame(struct.pack(">H", 1000), CLOSE))
     opcode, payload = read_message(reader)
     assert opcode == CLOSE and len(payload) != 1, (opcode, payload)

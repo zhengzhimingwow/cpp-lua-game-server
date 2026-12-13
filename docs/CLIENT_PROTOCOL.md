@@ -2,6 +2,8 @@
 
 客户端通过 WebSocket 发送 Protobuf 二进制消息。服务端与客户端共用 [messages.proto](../proto/client/messages.proto) 和 [errors.proto](../proto/client/errors.proto)，包名为 `game.client`。项目处于开发期，协议调整时同步更新客户端、服务端和测试，保持一套实现。
 
+[ECS 私有试玩](ECS.md)使用同站点 `/ws` 代理。H5 根据页面地址选择 `ws` 或 `wss`，本机 `http://127.0.0.1:8080/` 预览仍直连 `9001`。
+
 ## 1. 本机联调
 
 项目使用 C++20、内置 Lua 5.4、MySQL 客户端开发库、Boost.Beast 和 Protobuf。CMake 通过配置包查找 Boost 头文件、Protobuf C++ 库及配套的 `protoc`。本机使用 Boost 1.92 和 Protobuf 36.2。在已有项目依赖的 macOS 环境，可用 `brew install boost protobuf` 补齐网络与协议依赖。
@@ -15,7 +17,9 @@ ctest --test-dir build --output-on-failure
 GAME_LISTEN_HOST=127.0.0.1 ./build/game_server gamesvr 9001 scripts
 ```
 
-连接地址为 `ws://127.0.0.1:9001/`。进程直接提供明文 WS，部署需要 WSS 时由入口代理处理 TLS 和 WebSocket 升级。默认监听 IPv4 地址 `0.0.0.0`。当前只验证会话和消息，账号鉴权及角色登录尚未接入。
+如果终端已经在 `build/`，执行 `GAME_LISTEN_HOST=127.0.0.1 ./game_server`。CMake 配置后该目录默认通过 `scripts` 链接使用项目脚本。若入口找不到，可显式指定 `./game_server gamesvr 9001 ../scripts`。角色登录还需设置 [MySQL 环境变量](SERVER_DESIGN.md#45-dbproxy-启动配置和队列行为)。启动时确认日志出现 `source=game_cfg_db`。若为 `source=embedded_seed`，说明仅加载离线配置，WebSocket 和心跳仍然可用。
+
+连接地址为 `ws://127.0.0.1:9001/`。进程直接提供明文 WS，部署需要 WSS 时由入口代理处理 TLS 和 WebSocket 升级。默认监听 IPv4 地址 `0.0.0.0`。开发登录需要 MySQL，正式账号鉴权尚未接入。
 
 **客户端生成代码**　以 `proto/` 为导入根目录，只分发 `client/` 下的协议。客户端可按语言选择生成器，例如 C# 客户端在项目根目录执行以下命令。
 
@@ -34,8 +38,14 @@ protoc -I proto --csharp_out=build/client-csharp proto/client/*.proto
 | --- | --- | --- |
 | `C2S_Echo`（1101） | `S2C_Echo`（1102） | `data` 支持任意二进制，长度为 1 到 1,048,544 字节。响应的 `count` 为该连接已进入 Lua 的请求数，含本次 |
 | `C2S_Ping`（1103） | `S2C_Pong`（1104） | 原样返回 `nonce` 和服务器 Unix 毫秒时间。WebSocket 控制帧 Ping/Pong 由网络层处理，不计入业务请求 |
-| `C2S_DevLogin`（2001）等 M1/M2 玩法消息（2001~2208） | 对应 `S2C_*`（2002~2208） | 定义在 [brawl.proto](../proto/client/brawl.proto)。PVE、异步 PvP 和复仇共用 `2205` 查询最近 30 条战报，`2207` 按 `replay_id` 取完整回放，满 7 天返回 `ERROR_REPLAY_NOT_FOUND`。详见[历史回放与过期清理](BRAWL_MVP_DESIGN.md#历史回放与过期清理) |
+| `C2S_ItemList`（2301） | `S2C_ItemList`（2302） | 空请求，按登录会话查询金币和背包数量。战斗回包的 `reward.items` 为本次实际到账量，见[通用物品与奖励](ITEMS.md) |
+| `C2S_BehaviorList`（2305） | `S2C_BehaviorList`（2306） | 查询本人的[行为进度](BEHAVIOR.md)。`rule_ids` 传 1 到 100 个互异且已启用的规则号，否则返回 `ERROR_INVALID_ARGUMENT`。`entries` 按请求顺序返回规则号、名称、进度、目标、达标状态、开放状态、期号及重置时间。客户端无上报入口 |
+| `C2S_CounterList`（2303） | `S2C_CounterList`（2304） | 查询本人的 `counter_id`。共享额度可省略 `scope_ids`，独立额度传 1 到 100 个不重复的正整数 ID。返回周期类型、期号、服务器时间、重置时间、免费与付费上限、单价和各对象已用及剩余次数 |
+| `C2S_DevLogin`（2001） | `S2C_DevLogin`（2002） | 传入正整数 `server_id` 和 `account`。新账号还需传入 `name`，服务端自动创建小象团团并返回 `is_new_user` 和 `profile`。重登时可省略 `name` |
+| 角色与战斗请求（2101~2207） | 对应 `S2C_*`（2102~2208） | 定义在 [brawl.proto](../proto/client/brawl.proto)。PVE、异步 PvP 和复仇共用 `2205` 查询最近 30 条战报，`2207` 按 `replay_id` 取完整回放，满 7 天返回 `ERROR_REPLAY_NOT_FOUND`。详见[历史回放与过期清理](BRAWL_MVP_DESIGN.md#历史回放与过期清理) |
 | 任意请求失败 | `S2C_Error`（1） | `request_id` 是触发错误的消息号，`code` 使用共享枚举。当前没有请求流水号，无法区分同号并发请求 |
+
+[玩法次数](COUNTERS.md)由服务器核算。`C2S_PveChallenge.confirmed_cost` 仅用于确认付费物品 ID 和数量。额度不足、未确认或价格变化、物品不足和活动未开放分别返回 220、221、222、223。`PvpTarget.period_attacked` 与 `period_limit` 表示当前周期已挑战次数与上限。所有时间戳字段 `reset_at`、`server_time` 均为 Unix 秒。
 
 例如发送 `C2S_Ping { nonce: 7 }` 的完整二进制消息是 `04 4F 08 07`。下面的浏览器控制台示例可在允许明文 WS 的本地页面验证连接。正式客户端应通过生成的枚举和消息类进行编解码，64 位整数需使用能保留完整精度的类型。
 
@@ -55,6 +65,8 @@ socket.onmessage = ({ data }) => {
 - 文本消息、缺少消息号、超出长度上限或违反 WebSocket 帧格式时关闭连接。握手失败不会创建 Lua 会话。
 - 未注册消息号回 `ERROR_UNKNOWN_MESSAGE`，客户端发送下行消息回 `ERROR_WRONG_DIRECTION`。Protobuf 解析或入站字段转换失败回 `ERROR_INVALID_PAYLOAD`。
 - Lua 处理业务约束。例如空回显可以解码，随后由处理器返回 `ERROR_INVALID_ARGUMENT`。
+- 账号和首次创角的名字均须为 1 到 64 个 UTF-8 字符。无效区服或账号返回 `ERROR_INVALID_ARGUMENT`（3），首次创角的名字不合法返回 `ERROR_INVALID_NAME`（103）。登录请求无需指定形象。角色档案、新战报和对手列表中的 `species_id` 固定为 `7`。
+- 开发登录 `C2S_DevLogin` 在服务端未启用数据库时返回 `ERROR_DB_DISABLED`（105）。设置游戏账号的 `GAME_DB_PASSWORD` 后重启服务端，原连接重新登录才会使用新配置。
 - 处理器异常、返回未定义的错误码、响应字段不合法等情况统一回 `ERROR_INTERNAL`。Lua 堆栈只写服务端日志。连接已关闭或发送队列溢出时，客户端可能收不到回包。
 
 ## 3. 新增消息与错误码

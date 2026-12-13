@@ -102,7 +102,7 @@ bool ReadUnsigned(const char* name, T& value, unsigned minimum = 1) {
 bool StartDatabase(game::db::DBProxy& db, bool& enabled) {
     const char* password = std::getenv("GAME_DB_PASSWORD");
     if (!password) {
-        LOG_INFO("[DBProxy] Disabled (GAME_DB_PASSWORD is unset)");
+        LOG_WARN("[DBProxy] Disabled (GAME_DB_PASSWORD is unset). Character login is unavailable.");
         return true;
     }
     game::db::DBProxyConfig config;

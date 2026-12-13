@@ -3,12 +3,20 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>都市搞笑动物大乱斗 · H5 试玩客户端</title>
+  <link rel="icon" href="./tuantuan/portrait.png" />
+  <title>小象团团 · 街头乐斗</title>
   <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./tuantuan/stage.css" />
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">🐱 都市国潮猫猫大乱斗 · M1 试玩端</div>
+    <div class="brand">
+      <svg viewBox="0 0 48 48" width="28" height="28" aria-hidden="true">
+        <path fill="#ffd166" d="M19 6Q24-3 29 6L33 14L42 16Q51 18 44 26L38 32L39 40Q40 49 31 45L24 41L16 45Q7 49 9 39L10 32L4 26Q-3 18 6 16L15 14Z"/>
+        <path fill="none" stroke="#82391c" stroke-width="2.6" stroke-linecap="round" d="M18 23v3m12-3v3m-8 2q2 3 4 0"/>
+      </svg>
+      小象团团<span> · 街头乐斗</span>
+    </div>
     <div class="topbar-right">
       <div class="conn-pill"><span id="conn-dot" class="conn-dot"></span><span id="conn-text">未连接</span></div>
       <button id="btn-mute" class="btn-ghost" type="button">🔊 音效开</button>
@@ -16,36 +24,56 @@
   </header>
 
   <main class="container">
-    <!-- 界面 1：登录 / 选择都市动物 -->
+    <!-- 界面 1：团团立绘、离线试玩与登录 -->
     <section id="screen-login" class="login-card">
-      <h1>选择你的都市猫猫皮肤，立刻开打！</h1>
-      <p class="login-sub">统一 7 关节分层猫猫武打骨骼 + 6 套都市国潮换装，武器真夹在猫爪里挥砍（直连本机 C++/Lua 服务端）。</p>
-      <div class="form-row">
-        <div class="field">
-          <label>服务端 WebSocket 地址</label>
-          <input id="input-ws" value="ws://127.0.0.1:9001/" />
-        </div>
-        <div class="field">
-          <label>账号（同账号自动读档重登）</label>
-          <input id="input-account" value="player_001" />
-        </div>
-        <div class="field">
-          <label>街头名号（新账号生效）</label>
-          <input id="input-name" value="暴躁小橘" />
-        </div>
+      <div id="companion" class="companion">
+        <h1>小象团团</h1>
+        <p>大耳朵藏住害羞，长鼻子吹出星星</p>
+        <button type="button" class="companion-art" disabled title="点一下，和团团打招呼" aria-label="和团团打招呼">
+          <img src="./tuantuan/portrait.png" alt="小象团团" />
+        </button>
+        <dl class="initial-stats" aria-label="初始属性">
+          <div><dt>生命</dt><dd>100</dd></div>
+          <div><dt>力量</dt><dd>10</dd></div>
+          <div><dt>敏捷</dt><dd>10</dd></div>
+          <div><dt>速度</dt><dd>10</dd></div>
+        </dl>
       </div>
 
-      <div id="species-grid" class="species-grid"></div>
-      <div id="species-slogan" class="species-slogan"></div>
+      <div class="login-side">
+        <div class="practice-heading">
+          <h2>来场友谊赛</h2>
+          <select id="practice-prop" aria-label="选择完整友谊赛或单件道具试招">
+            <option value="0">完整友谊赛</option>
+            <optgroup label="单件道具试招"></optgroup>
+          </select>
+        </div>
+        <p id="practice-desc" class="login-sub">免登录看团团甩尖叫鸡、弹咖啡、舞双扇。</p>
+        <div class="practice-actions">
+          <button id="btn-practice" type="button">▶ 试玩团团</button>
+          <a id="link-tuantuan" href="./tuantuan/index.html" target="_blank" rel="noopener">动作和道具 ↗</a>
+        </div>
 
-      <div style="text-align:center;">
-        <button id="btn-login" class="btn-primary" type="button">🚀 连接服务端并进入街头</button>
-      </div>
-
-      <div class="login-hint">
-        本地启动服务端命令：<br />
-        <code>GAME_LISTEN_HOST=127.0.0.1 GAME_DB_HOST=127.0.0.1 GAME_DB_USER=game_svr GAME_DB_PASSWORD=game_svr_dev_pwd GAME_DB_NAME=game_svr_db GAME_SERVER_IDS=1 ./build/game_server gamesvr 9001 scripts</code><br />
-        前端本地静态预览：<code>python3 -m http.server 8080 -d tools/web_client</code>，然后打开 <code>http://127.0.0.1:8080</code>
+        <form id="login-form">
+          <h2>街头冒险</h2>
+          <p class="login-sub">首次登录可取名，已有账号会读取原角色。</p>
+          <div class="form-row">
+            <div class="field">
+              <label for="input-account">试玩账号</label>
+              <input id="input-account" value="player_001" maxlength="64" required />
+            </div>
+            <div class="field">
+              <label for="input-name">角色昵称</label>
+              <input id="input-name" value="团团" maxlength="64" />
+            </div>
+            <div class="field field-server">
+              <label for="input-ws">服务端 WebSocket 地址</label>
+              <input id="input-ws" type="url" required />
+            </div>
+          </div>
+          <button id="btn-login" class="btn-primary" type="submit">登录并进入街头</button>
+          <p class="login-hint">请使用独立的试玩账号，不要填写真实密码。</p>
+        </form>
       </div>
     </section>
 
@@ -62,7 +90,7 @@
             <div id="hero-avatar" class="hero-avatar"></div>
             <div style="flex:1;">
               <div class="hero-title"><span id="hero-name"></span> <span id="hero-level" class="lv-pill"></span></div>
-              <div class="hero-sub"><span id="hero-species"></span> · 战力 <b id="hero-power" style="color:#ffd166;">0</b></div>
+              <div class="hero-sub">小象团团 · 均衡型 · 战力 <b id="hero-power" style="color:#ffd166;">0</b></div>
               <div class="exp-wrap"><div id="exp-bar" class="exp-fill"></div></div>
               <div id="exp-text" class="exp-txt"></div>
             </div>
@@ -75,6 +103,12 @@
 
           <div id="stat-grid" class="stat-grid"></div>
 
+          <div class="card-head">
+            <h2>我的背包</h2>
+            <button id="btn-items" class="btn-ghost" type="button">刷新背包</button>
+          </div>
+          <div id="item-list" class="item-list" aria-live="polite"></div>
+
           <div class="card-head" style="margin-top:6px;">
             <h2>我的武库与技能</h2>
             <span id="arsenal-count" style="font-size:12px;color:#9aa5be;"></span>
@@ -84,14 +118,14 @@
 
         <div class="card">
           <div class="tab-bar">
-            <button id="tab-pve" class="tab-btn active" type="button">🏙️ 街头踢馆 (PVE)</button>
-            <button id="tab-pvp" class="tab-btn" type="button">⚔️ 异步乐斗 (PvP)</button>
-            <button id="tab-records" class="tab-btn" type="button">📜 战报与复仇 <span id="revenge-dot" class="red-dot hidden">0</span></button>
+            <button id="tab-pve" class="tab-btn active" type="button">街头踢馆<span class="tab-extra"> (PvE)</span></button>
+            <button id="tab-pvp" class="tab-btn" type="button">异步乐斗<span class="tab-extra"> (PvP)</span></button>
+            <button id="tab-records" class="tab-btn" type="button">战报与复仇<span id="revenge-dot" class="red-dot hidden">0</span></button>
           </div>
 
           <div id="panel-pve">
             <div class="card-head">
-              <h2>都市街头 10 大猫霸主</h2>
+              <h2>街头踢馆 · 10 关</h2>
               <span style="font-size:12px;color:#9aa5be;">每场 -10 体力 · 升级回满</span>
             </div>
             <div id="stage-list" class="stage-list"></div>
@@ -118,20 +152,17 @@
   </main>
 
   <!-- 界面 3：全自动战斗演出弹窗 -->
-  <div id="battle-modal" class="modal hidden">
+  <div id="battle-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="战斗回放">
     <div class="battle-window">
       <div class="battle-head">
         <span id="round-tag" class="round-tag">准备开打</span>
         <div style="display:flex;gap:8px;">
           <button id="btn-speed" class="btn-ghost" type="button">1x 倍速</button>
-          <button id="btn-skip" class="btn-ghost" type="button">⏩ 跳过动画</button>
+          <button id="btn-skip" class="btn-ghost" type="button">跳过</button>
         </div>
       </div>
 
       <div id="battle-stage" class="battle-stage">
-        <div class="stage-skyline"></div>
-        <div class="stage-roadline"></div>
-
         <div class="hud-row">
           <div class="hud-side left">
             <div class="hud-name"><span id="name-left"></span><span id="hp-txt-left"></span></div>
@@ -168,7 +199,10 @@
           <h3 id="result-title"></h3>
           <div id="result-detail"></div>
         </div>
-        <button id="btn-close-battle" class="btn-primary" type="button">返回大厅</button>
+        <div class="battle-actions">
+          <button id="btn-replay-practice" class="btn-ghost hidden" type="button">再播一次</button>
+          <button id="btn-close-battle" class="btn-primary" type="button">返回大厅</button>
+        </div>
       </div>
     </div>
   </div>
