@@ -52,7 +52,7 @@ def generate(ddl, seed, *, enums=False):
             if not sqlite3.complete_statement(stmt):
                 continue
             sql, stmt = stmt.strip(), ""
-            if sql == "USE `game_cfg_db`;":
+            if sql in ("SET NAMES utf8mb4;", "USE `game_cfg_db`;"):
                 continue
             match = re.fullmatch(r"(?:REPLACE|INSERT) INTO `(s_[a-z0-9_]+)`\s*"
                                  r"\(([\s`a-z0-9_,]+)\)\s*VALUES\s*(\(.*\));", sql, re.S)

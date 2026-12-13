@@ -11,6 +11,9 @@
 --   5. 列默认值只允许数值 DEFAULT 0，也可以省略。业务初值由创建记录的代码显式提供。
 -- ============================================================================
 
+-- Docker 初始化可能以 latin1 连接，先声明本文件的编码。
+SET NAMES utf8mb4;
+
 CREATE DATABASE IF NOT EXISTS `game_svr_db`
     DEFAULT CHARACTER SET utf8mb4
     DEFAULT COLLATE utf8mb4_0900_ai_ci;

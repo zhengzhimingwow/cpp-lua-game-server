@@ -71,7 +71,12 @@ def private_mysql(work):
             raise RuntimeError(f"Private MySQL did not start, exit code {mysql.poll()}")
 
         for script in ("init.sql", "cfg_seed.sql"):
-            sql((ROOT / "sql" / script).read_text(encoding="utf-8"))
+            # 模拟 ECS 容器首次初始化时的连接编码。每个文件使用独立的连接。
+            sql("SET NAMES latin1;\n" + (ROOT / "sql" / script).read_text(encoding="utf-8"))
+        assert sql("SELECT name FROM game_cfg_db.s_item WHERE item_id=1") == "金币"
+        assert sql("SELECT COLUMN_COMMENT FROM information_schema.COLUMNS "
+                   "WHERE TABLE_SCHEMA='game_svr_db' AND TABLE_NAME='d_user' "
+                   "AND COLUMN_NAME='species_id'") == "角色形象ID"
         # 即使客户端库忽略 MYSQL_UNIX_PORT，测试账号也只能登录这个实例。
         password = secrets.token_hex(20)
         sql(f"ALTER USER 'game_svr'@'localhost' IDENTIFIED BY '{password}'")

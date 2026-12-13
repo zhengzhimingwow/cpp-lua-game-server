@@ -64,6 +64,10 @@ sudo docker compose -f /opt/cpp-lua-game/compose.yaml up -d --pull never web
 
 ## 检查与更新
 
+先将发布提交推到 GitHub，在 ECS 上用独立源码目录拉取并核对提交，再按上面的 Release 参数编译。拉取超时可以在 ECS 上从 GitHub 官方 `codeload.github.com` 按完整提交号下载 tar.gz。解压到新目录，在目录内执行 `git init -q`、`git add -f .` 和 `git write-tree`，与推送端的 `git rev-parse '<提交号>^{tree}'` 比对。只有内容和文件模式一致才继续。编译和打包 H5 时保持现有服务运行，备好新程序、脚本和完整网页后再切换。
+
+结构与种子脚本分别声明 `SET NAMES utf8mb4`。部分 MySQL 容器的初始化客户端默认使用 latin1，库表指定 utf8mb4 仍可能把中文读错。可检查 `SELECT HEX(name) FROM game_cfg_db.s_item WHERE item_id=1`，金币应为 `E98791E5B881`。已导入的内容需要单独修复。先备份，逐表比对原种子和实例配置，保留实例定制项，禁止直接覆盖玩家数据。
+
 ```sh
 sudo systemctl status cpp-lua-game --no-pager
 sudo docker compose -f /opt/cpp-lua-game/compose.yaml ps
