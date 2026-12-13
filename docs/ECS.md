@@ -78,10 +78,22 @@ curl -fsS http://127.0.0.1:19080/ | grep '<title>'
 
 确认数据库为 `healthy`、游戏服为 `active`，启动日志有 `source=game_cfg_db`。重启单个游戏服用 `sudo systemctl restart cpp-lua-game`。仅更新网页时同步 `tools/web_client/` 的完整内容到 `/opt/cpp-lua-game/web/` 并刷新浏览器。保留 `tuantuan/` 子目录，包含动作预览、Three.js、着色器、样式、PNG 和 GLB。检查 `/tuantuan/tuantuan.glb` 实际返回模型文件。正在运行的程序和脚本来自安装目录，修改源码副本不会自动上线。
 
-首次切换至[小象团团](TUANTUAN.md)还需同步服务端程序、脚本与配置。先备份两库，停服后在原库中保留形象 7、移除已弃用的形象行，现有玩家和防守快照指向 7。参考当前 `sql/cfg_seed.sql` 同步 10 关、技能 2002、武器 1009 和物品 3001、3002 的配置。检查 [配置校验](CONFIG_DESIGN.md) 通过后再开放登录。本次团团验证仅在本机完成。
+首次切换至[小象团团](TUANTUAN.md)还需同步服务端程序、脚本与配置。先备份两库，停服后在原库中保留形象 7、移除已弃用的形象行，现有玩家和防守快照指向 7。参考当前 `sql/cfg_seed.sql` 同步 10 关、技能 2002、武器 1009 和物品 3001、3002 的配置。检查[配置校验](CONFIG_DESIGN.md)通过后再开放登录。
+
+ECS 的源码仓库在 `~/cpp-lua-game-server/repo`。后续在干净的 `main` 上执行 `git pull --ff-only origin main` 后，核对 `git rev-parse HEAD` 与发布提交一致。使用独立的构建目录，避免复用绑定其他源码路径的 CMake 缓存。安装目录下的 `REVISION` 标记运行版本，`SHA256SUMS` 记录程序、Lua 和静态文件的校验值。替换整个网页目录时需让 Nginx 容器重新挂载该目录。在 `/opt/cpp-lua-game` 下执行以下检查。
+
+```sh
+cat REVISION
+sha256sum -c --quiet SHA256SUMS
+curl -fsS http://127.0.0.1:19080/tuantuan/tuantuan.glb | cmp - web/tuantuan/tuantuan.glb
+```
 
 ## 验证记录
 
 2026-12-13，云端 Release 构建通过。独立 MySQL 含 10 张业务表、12 张配置表。云端协议和热更测试通过。Chrome 经 SSH 隧道加载当时的登录页，同源 WebSocket 通过 Nginx 完成测试区 99991 的创角、踢馆、战报回放、物品与次数查询及重登。二次登录保留 50 金币和 1 场记录，回放未重复计数。非同源请求返回 403。本机 Debug 构建和 15 项 CTest 通过。
 
 2026-12-13，变更端口前备份两库并核对 22 张表。公网 TCP 19306 经 CA 校验后读到 1 个角色及 11 条行为规则，游戏服重启恢复 1 个角色和 1 份防守快照，网页入口返回 HTTP 200。
+
+2026-12-13，ECS 从 GitHub 按提交 `de82135` 下载源码并校验 Git 树，完成 Release 构建、协议和热更测试。随后正常克隆的仓库也核对到相同提交与目录树。切换前将旧程序、网页、Lua 和两库备份到仅 root 可读的 `/var/backups/cpp-lua-game/` 时间戳目录，验证压缩包、22 张表及 SHA-256。原有 105 条静态配置与旧种子逐条一致，修复中文编码和注释后，新配置 100 条与当前种子逐条一致。10 张业务表除角色和防守快照形象 ID 外均保持原值。
+
+同日，通过 SSH 转发逐字节核对全部 29 个 H5 文件。Chrome 中 15 件道具逐一试招通过。测试区 99991 的旧号成功播放原战报，新号免费踢馆一次，回放日志和双方血量与实战一致。重登后再回放仍为 50 金币、免费使用 1 次、付费 0 次和 1 场战报。未替玩家选择待领悟选项。非同源 WebSocket 请求返回 403，旧版动画文件返回 404。
