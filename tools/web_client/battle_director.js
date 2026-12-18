@@ -3,7 +3,7 @@ import { ACTION, FLAG, WEAPONS, SKILLS } from "./game_data.js";
 import { weaponSVG } from "./svg_art.js";
 import { Flight } from "./tuantuan/flight.js";
 import { moves } from "./tuantuan/prop_motion.js";
-import { burst } from "./tuantuan/bursts.js";
+import { burst, emotionBurst } from "./tuantuan/bursts.js";
 import { FighterRig } from "./tuantuan/fighter.js";
 import { escapeHtml } from "./web.js";
 import { sfx } from "./sfx.js";
@@ -15,6 +15,9 @@ export class BattleDirector {
     this.skipRequested = false;
     this.running = false;
     this.trailTimers = [];
+    this.hitCount = { 1: 0, 2: 0 };
+    this.hpNow = { 1: 100, 2: 100 };
+    this.hpMax = { 1: 100, 2: 100 };
     this.rigL = new FighterRig(dom.bodyL, dom.shadowL, 1, dom.fighterR);
     this.rigR = new FighterRig(dom.bodyR, dom.shadowR, 2, dom.fighterL);
     this.rigL.skipCheck = () => this.skipRequested;
@@ -140,6 +143,13 @@ export class BattleDirector {
       this.dom.fxLayer.appendChild(sp);
       setTimeout(() => sp.remove(), 400);
     }
+  }
+
+  spawnEmotion(side, kind) {
+    const rig = side === 1 ? this.rigL : this.rigR;
+    const head = this.point(side, "Head");
+    const size = rig.body.clientWidth;
+    emotionBurst(this.dom.fxLayer, kind, head.x, head.y, size / 280, rig.dir, this.speed);
   }
 
   spawnDrawGlint(side, id) {
@@ -330,13 +340,14 @@ export class BattleDirector {
 
     const defEl = defSide === 1 ? this.dom.fighterL : this.dom.fighterR;
     defEl.classList.add("flash-white");
-    setTimeout(() => defEl.classList.remove("flash-white"), Math.round(130 / this.speed));
+    setTimeout(() => defEl.classList.remove("flash-white"), Math.round(75 / this.speed));
 
     this.spawnFloat(defSide, isCrit ? `暴击 -${ev.damage}!` : `-${ev.damage}`, isCrit ? "crit" : "dmg");
     if (ev.heal > 0) this.spawnFloat(atkSide, `+${ev.heal}`, "heal");
 
     let disarm;
-    if ((ev.flags & FLAG.DISARMED) && ev.extra_ref_id > 0) {
+    const disarmed = (ev.flags & FLAG.DISARMED) && ev.extra_ref_id > 0;
+    if (disarmed) {
       disarm = this.flyProjectile(defSide, ev.extra_ref_id, "disarm");
       this.spawnFloat(defSide, "武器被打飞!", "status");
     }
@@ -345,14 +356,33 @@ export class BattleDirector {
     if (ev.flags & FLAG.ANTI_HEAL) this.setStatusBadge(defSide, "antiheal", true);
     if (ev.flags & FLAG.SHIELD) this.setStatusBadge(atkSide, "shield", true);
 
+    this.hpNow[1] = ev.attacker_hp_after;
+    this.hpNow[2] = ev.defender_hp_after;
     this.updateHp(1, ev.attacker_hp_after, a.hp_max);
     this.updateHp(2, ev.defender_hp_after, d.hp_max);
 
-    await Promise.all([disarm, defRig.hitKnockback(heavyHit, () => this.spawnDust(defSide))]);
+    this.hitCount[defSide] = (this.hitCount[defSide] || 0) + 1;
+    const hitFace = heavyHit ? "cry" : "pain";
+    this.spawnEmotion(defSide, heavyHit ? "tears_heavy" : "tears");
+    await Promise.all([disarm, defRig.hitKnockback(heavyHit, () => this.spawnDust(defSide), hitFace)]);
 
     const defHp = defSide === 1 ? ev.attacker_hp_after : ev.defender_hp_after;
-    if (defHp <= 0) defRig.playKO();
-    else defRig.setIdle(true);
+    const defMax = defSide === 1 ? a.hp_max : d.hp_max;
+    if (defHp <= 0) {
+      defRig.playKO();
+    } else {
+      // 受击后保留情绪余韵：暴击/重击/残血/缴械/中毒或初遭殴打时委屈落泪，连遭挨打则气鼓鼓发怒！
+      const lowHp = defHp / Math.max(1, defMax) <= 0.45;
+      const poisoned = (ev.flags & FLAG.POISON) !== 0;
+      const beSad = disarmed || poisoned || heavyHit || lowHp || (this.hitCount[defSide] % 2 === 1);
+      if (beSad) {
+        defRig.setFace("sad");
+      } else {
+        defRig.setFace("angry");
+        this.spawnEmotion(defSide, "anger");
+      }
+      defRig.setIdle(true);
+    }
   }
 
   async play(replay) {
@@ -375,6 +405,9 @@ export class BattleDirector {
 
     this.rigL.speed = this.speed;
     this.rigR.speed = this.speed;
+    this.hitCount = { 1: 0, 2: 0 };
+    this.hpNow = { 1: a.hp_max, 2: d.hp_max };
+    this.hpMax = { 1: a.hp_max, 2: d.hp_max };
     const stage = this.dom.stage;
     await Promise.all([this.rigL.mount(), this.rigR.mount()]);
 
@@ -420,12 +453,18 @@ export class BattleDirector {
         this.appendLog(ev.round, this.formatEventText(ev, a.name, d.name));
         sfx.play("hit");
         this.spawnFloat(atkSide, `🤢 -${ev.damage}`, "poison");
+        this.hpNow[1] = ev.attacker_hp_after;
+        this.hpNow[2] = ev.defender_hp_after;
         this.updateHp(1, ev.attacker_hp_after, a.hp_max);
         this.updateHp(2, ev.defender_hp_after, d.hp_max);
-        await atkRig.hitKnockback(false);
+        this.spawnEmotion(atkSide, "tears");
+        await atkRig.hitKnockback(false, null, "pain");
         const hp = atkSide === 1 ? ev.attacker_hp_after : ev.defender_hp_after;
         if (hp <= 0) atkRig.playKO();
-        else atkRig.setIdle(true);
+        else {
+          atkRig.setFace("sad");
+          atkRig.setIdle(true);
+        }
         i++;
         continue;
       }
@@ -434,11 +473,14 @@ export class BattleDirector {
         this.appendLog(ev.round, this.formatEventText(ev, a.name, d.name));
         sfx.play("revive");
         this.showBanner("🛌 现场躺平 · 碰瓷复活！", "revive");
+        this.hpNow[1] = ev.attacker_hp_after;
+        this.hpNow[2] = ev.defender_hp_after;
         this.updateHp(1, ev.attacker_hp_after, a.hp_max);
         this.updateHp(2, ev.defender_hp_after, d.hp_max);
         await atkRig.feignDeathRevive();
         this.spawnFloat(atkSide, `+${ev.heal} 复活!`, "heal");
-        atkRig.setFace("idle");
+        atkRig.setFace("angry");
+        this.spawnEmotion(atkSide, "anger");
         atkRig.setIdle(true);
         i++;
         continue;
@@ -451,10 +493,13 @@ export class BattleDirector {
         sfx.play("hit");
         this.shakeStage(false);
         this.spawnFloat(atkSide, `砸自己 -${ev.damage}!`, "dmg");
+        this.hpNow[1] = ev.attacker_hp_after;
+        this.hpNow[2] = ev.defender_hp_after;
         this.updateHp(1, ev.attacker_hp_after, a.hp_max);
         this.updateHp(2, ev.defender_hp_after, d.hp_max);
-        await atkRig.hitKnockback(false, () => this.spawnDust(atkSide));
-        atkRig.setFace("idle");
+        this.spawnEmotion(atkSide, "tears_heavy");
+        await atkRig.hitKnockback(false, () => this.spawnDust(atkSide), "cry");
+        atkRig.setFace("sad");
         atkRig.setIdle(true);
         i++;
         continue;
@@ -464,6 +509,8 @@ export class BattleDirector {
         this.appendLog(ev.round, this.formatEventText(ev, a.name, d.name));
         sfx.play("steal");
         this.showBanner("🪠 地铁皮搋子 · 偷走武器！", "skill");
+        defRig.setFace("sad");
+        this.spawnEmotion(defSide, "tears");
         await this.flyProjectile(defSide, ev.extra_ref_id, "steal");
         this.spawnFloat(atkSide, "偷到手!", "status");
         await this.sleep(240);
@@ -484,7 +531,8 @@ export class BattleDirector {
           batch.push(events[i + batch.length]);
         }
         this.showBanner("🌀 旋风连拳 · 连续出击！", "skill");
-        atkRig.setFace("attack");
+        atkRig.setFace(atkRig.face === "sad" ? "angry_cry" : "angry");
+        this.spawnEmotion(atkSide, "anger");
         atkRig.setWeapon(0);
         await atkRig.hopMove(atkRig.contactReach(), 2, 400, () => this.spawnDust(atkSide));
 
@@ -510,7 +558,16 @@ export class BattleDirector {
       const isThrow = wcfg && (ev.action_type === ACTION.THROW_WEAPON || wcfg.anim === "throw");
       const isSkySlam = ev.action_type === ACTION.SKILL_CAST && ev.ref_id === 2001;
 
-      atkRig.setFace("attack");
+      const furious = ev.action_type === ACTION.THROW_WEAPON || ev.action_type === ACTION.COUNTER
+        || ev.action_type === ACTION.COMBO || ev.action_type === ACTION.SKILL_CAST
+        || atkRig.face === "sad" || atkRig.face === "angry" || atkRig.face === "angry_cry";
+      if (furious) {
+        const tearyRage = atkRig.face === "sad" || (this.hpNow[atkSide] / Math.max(1, this.hpMax[atkSide]) <= 0.45);
+        atkRig.setFace(tearyRage ? "angry_cry" : "angry");
+        this.spawnEmotion(atkSide, "anger");
+      } else {
+        atkRig.setFace("attack");
+      }
 
       if (ev.action_type === ACTION.THROW_WEAPON) {
         this.showBanner("💢 掀桌狂扔 · 必暴！", "crit");

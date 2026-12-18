@@ -205,10 +205,11 @@ export class FighterRig {
     });
   }
 
-  async hitKnockback(heavy, slide) {
-    const distance = heavy ? .14 : .085;
+  async hitKnockback(heavy, slide, face = "pain") {
+    this.setFace(face);
+    const distance = heavy ? .145 : .09;
     let landed = false;
-    await this.animate(heavy ? 405 : 310, t => {
+    await this.animate(heavy ? 470 : 365, t => {
       const weight = t < .31 ? ease(t/.31) : ease((1-t)/.69);
       this.move(0, distance * .45 * arc(Math.min(1,t/.54)), distance * weight);
       this.draw("Hit", t);
@@ -233,6 +234,12 @@ export class FighterRig {
     await this.animate(440, t => this.draw("KO", 1-t));
   }
 
-  playKO() { return this.knockout ??= this.animate(620, t => this.draw("KO", t)); }
-  playVictory() { return this.animate(940, t => this.draw("Victory", t)); }
+  playKO() {
+    this.setFace("ko_cry");
+    return this.knockout ??= this.animate(620, t => this.draw("KO", t));
+  }
+  playVictory() {
+    this.setFace("idle");
+    return this.animate(940, t => this.draw("Victory", t));
+  }
 }

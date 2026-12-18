@@ -218,7 +218,7 @@
   object-fit: contain;
 }
 
-.fighter.flash-white .fighter-rig { filter: brightness(1.8) saturate(0.45); }
+.fighter.flash-white .fighter-rig { filter: brightness(1.24) saturate(0.88); }
 
 .fighter-shadow {
   position: absolute;

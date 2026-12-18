@@ -1315,3 +1315,9 @@ Chrome 已验证全部 15 件道具试招、手掌与鼻尖挂点、双扇开合
 **2026-12-18 · H5 界面。** 替换原纯文本网页表单式大厅与弹窗，全面改为全屏横版日落天台街机视觉（`#cabinet` 横屏锁容器，竖屏手机自动旋转 90°，页面零滚动）。统一采用 [title.webp](../tools/web_client/tuantuan/title.webp) 与 [rooftop.webp](../tools/web_client/tuantuan/rooftop.webp) 暖色街头漫画视觉与 SVG 图标体系：标题页由明黄与青柠双 3D 团团在天台对峙，登录与道场试招收束为浮层；大厅改为顶部资源条 + 左侧实时 3D 团团展台与紧凑属性板 + 右侧四页签可视化卡片（街头踢馆、异步乐斗、战报复仇、武库图鉴）；战斗采用全屏格斗斜切血条 HUD、可折叠战报抽屉与不遮挡胜者欢呼的结算横幅；升级三选一改为三张并排发光领悟卡。同步更新 [bootstrap.sh](../deploy/ecs/bootstrap.sh) 安装 `*.css` 和 `*.webp`。协议、游戏服和数据库均无改动。
 
 Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，覆盖 `1280×720`、`660×320` 与 `320×660` 竖屏旋转下的布局、双团团互动、15 件道具试招、折叠战报、跳过重播与模型损坏双立绘降级，并对标题页、道场试招、登录浮层、战斗、大厅四页签和三选一弹窗完成桌面与移动端截图视觉核对。
+
+### 团团受击与战斗情绪表情系统
+
+**2026-12-18 · H5 角色演出。** 原面部着色器在受击时只做普通眨眼且受击白闪过强，导致表情变化几乎不可见。现扩展 [ink.js](../tools/web_client/tuantuan/ink.js) 增加 `emotion(pain, tear, sad, angry)` 与时间驱动通道，配合 [actor.js](../tools/web_client/tuantuan/actor.js) 眉骨/双耳/头颈/长鼻骨骼联动、[bursts.js](../tools/web_client/tuantuan/bursts.js) 漫画泪滴与怒气粒子、[fighter.js](../tools/web_client/tuantuan/fighter.js) 和 [battle_director.js](../tools/web_client/battle_director.js) 情绪弧线：受击瞬间呈现 `> <` 痛苦痛呼与飞溅泪滴（同步柔和白闪避免遮盖五官），击退后依据血量、重击/暴击、缴械/中毒与连挨状态自然留存为**悲伤落泪**或**气鼓鼓发怒**（倒八怒目、红颊、咬牙怒吼与额角 `💢`），反击与狂扔触发怒打或含泪怒打，倒地保持痛苦落泪，眩晕显示螺旋眼；待机与胜利表情保持不变。协议、游戏服与数据库无改动。
+
+Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，新增断言验证战斗期间 `pain / tear / sad / angry` 四通道均真实触发（`> 0.7`），并通过 6 格高清面部特写与实战截图核对视觉效果，随后已同步发布至阿里云 ECS 并通过全量 SHA-256 与线上 Chrome 校验。

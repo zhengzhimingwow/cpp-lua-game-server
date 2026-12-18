@@ -82,3 +82,64 @@ export function burst(layer, id, x, y, scale, dir, speed) {
   bits.forEach((node,i) => scatter(node, destinations[i], duration*(1-i*.029)));
   svg.animate([{opacity:1}, {opacity:1, offset:.84}, {opacity:0}], duration).onfinish = () => svg.remove();
 }
+
+// 情绪漫画粒子：挨打飞溅的晶莹泪滴与发怒鼓起的暴怒青筋/气团。
+const teardrop = '<path d="M0-13C6-4 11 2 9 8C7 14-7 14-9 8C-11 2-6-4 0-13Z" fill="#7be5ff" stroke="#2c66a8" stroke-width="2.2"/><ellipse cx="-3" cy="4" rx="2.2" ry="3.8" fill="#ffffff" stroke="none"/>';
+const angerMark = '<g fill="none" stroke="#ef233c" stroke-width="3.6" stroke-linecap="round"><path d="M-11-4Q-4-4-4-11M11-4Q4-4 4-11M-11 4Q-4 4-4 11M11 4Q4 4 4 11"/></g>';
+const steamPuff = '<path d="M-6 7C-13 7-13-4-7-4C-7-12 5-12 6-5C14-5 12 7 6 7Z" fill="#fff5eb" stroke="#c84b31" stroke-width="2"/>';
+
+export function emotionBurst(layer, kind, x, y, scale, dir, speed) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("viewBox", "-120 -120 240 240");
+  svg.setAttribute("class", "emotion-burst");
+  const radius = 105 * scale;
+  Object.assign(svg.style, {
+    position: "absolute", left: `${x - radius}px`, top: `${y - radius}px`,
+    width: `${2 * radius}px`, height: `${2 * radius}px`, pointerEvents: "none",
+    transform: dir < 0 ? "scaleX(-1)" : "none",
+  });
+  const isAnger = kind === "anger";
+  const heavy = kind === "tears_heavy";
+  const duration = (isAnger ? 680 : heavy ? 720 : 560) / speed;
+
+  if (isAnger) {
+    svg.innerHTML = `<g>${angerMark}</g><g>${steamPuff}</g><g>${steamPuff}</g>`;
+    layer.appendChild(svg);
+    const [vein, p1, p2] = svg.children;
+    for (const node of svg.children) node.style.transformOrigin = "0 0";
+    vein.animate([
+      { transform: "translate(18px,-36px) scale(.2) rotate(-18deg)", opacity: 0 },
+      { transform: "translate(24px,-50px) scale(1.25) rotate(6deg)", opacity: 1, offset: .26 },
+      { transform: "translate(26px,-54px) scale(1.05) rotate(-4deg)", opacity: 1, offset: .68 },
+      { transform: "translate(28px,-64px) scale(.75) rotate(8deg)", opacity: 0 },
+    ], { duration, fill: "both" });
+    p1.animate([
+      { transform: "translate(-16px,-34px) scale(.25)", opacity: 0 },
+      { transform: "translate(-34px,-58px) scale(.85)", opacity: .95, offset: .35 },
+      { transform: "translate(-48px,-82px) scale(.4)", opacity: 0 },
+    ], { duration: duration * .88, fill: "both" });
+    p2.animate([
+      { transform: "translate(10px,-32px) scale(.25)", opacity: 0 },
+      { transform: "translate(38px,-66px) scale(.72)", opacity: .9, offset: .4 },
+      { transform: "translate(54px,-88px) scale(.35)", opacity: 0 },
+    ], { duration: duration * .92, fill: "both" });
+  } else {
+    const drops = heavy
+      ? [[-46, -54, .95, -52], [44, -52, .92, 48], [-74, -22, .80, -76], [70, -24, .76, 72], [-22, -68, .66, -24]]
+      : [[-48, -46, .88, -50], [42, -44, .82, 46], [-66, -16, .68, -72]];
+    svg.innerHTML = drops.map(() => `<g>${teardrop}</g>`).join("");
+    layer.appendChild(svg);
+    [...svg.children].forEach((node, i) => {
+      node.style.transformOrigin = "0 0";
+      const [dx, dy, sz, rot] = drops[i];
+      node.animate([
+        { transform: "translate(0px,-6px) scale(.25) rotate(0deg)", opacity: 0 },
+        { transform: `translate(${dx * .55}px,${dy * .85}px) scale(${sz}) rotate(${rot * .6}deg)`, opacity: 1, offset: .28 },
+        { transform: `translate(${dx}px,${dy + 26}px) scale(${sz * .92}) rotate(${rot}deg)`, opacity: .95, offset: .72 },
+        { transform: `translate(${dx * 1.15}px,${dy + 62}px) scale(${sz * .45}) rotate(${rot * 1.2}deg)`, opacity: 0 },
+      ], { duration: duration * (1 - i * .04), fill: "both" });
+    });
+  }
+  svg.animate([{ opacity: 1 }, { opacity: 1, offset: .85 }, { opacity: 0 }], duration).onfinish = () => svg.remove();
+}

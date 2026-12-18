@@ -114,7 +114,7 @@ node tools/tuantuan/export_props.mjs build-tuan/tuantuan-props.glb
 
 [BattleDirector](../tools/web_client/battle_director.js) 依次读取 `BattleReplay.events`。攻守双方共用一次 GLB 下载，各自克隆骨架和播放状态。显示外观与历史快照的形象字段解耦。关主、玩家昵称、等级和技能仍来自各自的数据。
 
-[FighterRig](../tools/web_client/tuantuan/fighter.js) 把冲锋、击退和跳跃位移叠加到片段上。普通攻击在接触姿势同步显示战报、受击动作与生命变化，投掷在手掌或鼻尖的离手位置创建飞行道具，抵达对方后触发反馈。同回合的旋风连拳合并往返位移，每拳仍逐条读取服务端结果。跳过时直接使用末条事件的双方生命与战报胜方，重建战斗日志。关闭弹窗会停止两侧动画并释放各自的 WebGL 资源。
+[FighterRig](../tools/web_client/tuantuan/fighter.js) 把冲锋、击退和跳跃位移叠加到片段上。普通攻击在接触姿势同步显示战报、受击动作与生命变化，投掷在手掌或鼻尖的离手位置创建飞行道具，抵达对方后触发反馈。面部着色器 [ink.js](../tools/web_client/tuantuan/ink.js) 与 [actor.js](../tools/web_client/tuantuan/actor.js) 在受击、倒地和反击中实时驱动**痛苦**（`> <` 挤眼痛呼）、**落泪**（眼眶积水、脸颊流泪与飞溅泪滴粒子）、**悲伤**（八字眉、下垂含泪眼与耷耳委屈嘴）、**发怒**（倒八怒目、红颊、额角 `💢` 青筋与怒吼咬牙）及眩晕螺旋眼。同回合的旋风连拳合并往返位移，每拳仍逐条读取服务端结果。跳过时直接使用末条事件的双方生命与战报胜方，重建战斗日志。关闭弹窗会停止两侧动画并释放各自的 WebGL 资源。
 
 完整表情与动作需要 WebGL 2。模型无法加载或浏览器不支持 WebGL 时，首页和战斗使用静态立绘，战报仍能播放和结算。动作预览会提示加载失败。场景和道具由客户端绘制，Blender 工程专注角色本身。
 

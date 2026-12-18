@@ -154,7 +154,10 @@ try {
   await page.evaluate(async () => {
     const {Actor} = await import("./tuantuan/actor.js");
     const {PropRig} = await import("./tuantuan/prop_motion.js");
-    const seen = window.battleFrames = { contacts: [], releases: [], emptyHands: [], scarves: {} };
+    const seen = window.battleFrames = {
+      contacts: [], releases: [], emptyHands: [], scarves: {},
+      emotions: { pain: 0, tear: 0, sad: 0, angry: 0 },
+    };
     // Check the lit fabric on an idle frame, before weapons or hit effects appear.
     function scarfColor(canvas) {
       const ctx = document.createElement("canvas").getContext("2d");
@@ -180,6 +183,12 @@ try {
       const side = canvas.parentElement?.id;
       if (clip === "Idle" && (side === "body-left" || side === "body-right")) {
         seen.scarves[side] ??= scarfColor(canvas);
+      }
+      if (side === "body-left" || side === "body-right") {
+        seen.emotions.pain = Math.max(seen.emotions.pain, this.emotion.x);
+        seen.emotions.tear = Math.max(seen.emotions.tear, this.emotion.y);
+        seen.emotions.sad = Math.max(seen.emotions.sad, this.emotion.z);
+        seen.emotions.angry = Math.max(seen.emotions.angry, this.emotion.w);
       }
       if (u === .5 && clip === this.props.move?.clip) {
         seen.contacts.push([clip, this.props.items.length]);
@@ -212,6 +221,9 @@ try {
   const frames = await page.evaluate(() => window.battleFrames);
   assert.deepEqual(frames.scarves, {"body-left":"Y05", "body-right":"G03"});
   assert.equal(frames.logBeforeFirstContact, 0);
+  for (const key of ["pain", "tear", "sad", "angry"]) {
+    assert.ok(frames.emotions[key] > 0.7, `expected ${key} emotion > 0.7, got ${frames.emotions[key]}`);
+  }
   for (const clip of specials) {
     assert.ok(frames.contacts.some(([name, count]) => name === clip && count === (clip === "Fans" ? 2 : 1)),
       `missing ${clip} contact`);
