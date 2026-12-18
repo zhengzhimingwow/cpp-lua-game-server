@@ -1,50 +1,464 @@
+/* ============================================================================
+ * 《小象团团 · 街头乐斗》全屏街机战斗舞台与格斗 HUD
+ * ============================================================================ */
+
+#battle-modal {
+  padding: 0;
+  background: #140f24;
+}
+
+.battle-window {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+}
+
 .battle-stage {
   position: relative;
-  container-type: inline-size;
-  height: clamp(255px, 66vw, 340px);
+  width: 100%;
+  height: 100%;
   overflow: hidden;
-  background: #f5dfa8;
+  container-type: size;
+  background:
+    linear-gradient(180deg, rgba(12, 14, 34, 0.34) 0%, transparent 24%, transparent 74%, rgba(14, 10, 24, 0.35) 100%),
+    url("./rooftop.webp") center 58% / cover no-repeat;
 }
-.stage-banner.slam { top: auto; bottom: 5px; padding-block: 4px; }
-.stage-meadow { display: block; width: 100%; height: 100%; object-fit: cover; }
-.battle-stage.dim-stage::after {
-  content: ""; position: absolute; inset: 0; background: #2b214866; pointer-events: none; z-index: 4;
-}
-.hud-row { grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); z-index: 9; }
-.hud-name { gap: 6px; color: #423341; text-shadow: 0 1px 1px #fff; white-space: nowrap; }
-.hud-name span:first-child { overflow: hidden; text-overflow: ellipsis; }
-.hp-outer { border-color: #4e3843; background: #694e5e; }
-.hp-bar { background: linear-gradient(#ffc146, #ff6a24); }
-.hud-side.right .hp-bar { background: linear-gradient(#69eed2, #10b9b8); }
-.vs-badge { color: #fff5c4; text-shadow: 0 2px #ad5428, 0 1px 6px #653a22; }
 
-.fighter {
-  --size: min(280px, 55cqw);
-  position: absolute; z-index: 5; pointer-events: none;
-  width: var(--size); height: var(--size); bottom: calc(32px - var(--size) * .208);
+.battle-stage.dim-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 55%, rgba(28, 16, 56, 0.35), rgba(10, 8, 28, 0.72));
+  pointer-events: none;
+  z-index: 4;
 }
-.fighter-left { left: calc(22.5% - var(--size) * .5); }
-.fighter-right { right: calc(22.5% - var(--size) * .5); }
-.fighter-right .fighter-rig { transform: scaleX(-1); }
-.fighter-rig { position: relative; height: 100%; }
-.fighter-rig canvas { position: absolute; left: -27%; width: 154%; height: 100%; display: block; }
-.fighter-rig .tuantuan-img { position: absolute; inset: 12%; width: 76%; height: 76%; }
-.fighter.flash-white .fighter-rig { filter: brightness(1.7) saturate(.5); }
-.fighter-shadow {
-  position: absolute; top: 75%; left: 50%; width: 48%; height: 9%;
-  transform: translateX(-50%); border-radius: 50%;
-  background: radial-gradient(ellipse, #75533477, #77673933 62%, transparent 72%);
+
+/* ==================== 格斗游戏顶部双血条 HUD ==================== */
+.hud-row {
+  position: absolute;
+  top: clamp(6px, 2.4cqh, 18px);
+  left: clamp(8px, 1.8cqw, 24px);
+  right: clamp(8px, 1.8cqw, 24px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: clamp(8px, 1.4cqw, 20px);
+  align-items: center;
+  z-index: 12;
+  pointer-events: none;
 }
-.held-item { position: absolute; left: 60%; top: 60%; width: 29%; transform-origin: 50% 80%; }
-.held-item svg { display: block; width: 100%; }
-.status-row { top: 7%; }
-@container (max-width: 510px) {
-  .hud-row { left: 9px; right: 9px; gap: 8px; }
-  .hud-name { font-size: 11px; gap: 2px; }
-  .hp-outer { height: 13px; }
-  .vs-badge { font-size: 13px; }
-  .stage-banner { top: 50px; font-size: 13px; }
-  .status-row { top: 1%; }
+
+.hud-side {
+  display: flex;
+  align-items: center;
+  gap: clamp(6px, 0.9cqw, 12px);
+  min-width: 0;
+}
+
+.hud-avatar {
+  width: clamp(34px, min(9.5cqh, 5.2cqw), 62px);
+  height: clamp(34px, min(9.5cqh, 5.2cqw), 62px);
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2.5px solid var(--ink);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  padding: 2px;
+}
+.hud-avatar.hero { background: radial-gradient(circle at 35% 30%, #fff6c2, #ffbb24 68%, #b85c00); }
+.hud-avatar.rival { background: radial-gradient(circle at 35% 30%, #e4ffad, #8ac926 68%, #2b5919); }
+.hud-avatar img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.hud-avatar.rival img { transform: scaleX(-1); }
+
+.hud-meter { flex: 1; min-width: 0; }
+
+.hud-name {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: clamp(2px, 0.6cqh, 5px);
+  font-size: clamp(11px, 1.25cqw, 16px);
+  font-weight: 900;
+  color: #fff;
+  text-shadow: 0 2px 0 var(--ink), 0 0 8px rgba(0, 0, 0, 0.6);
+  white-space: nowrap;
+}
+.hud-side.right .hud-name { flex-direction: row-reverse; }
+.hud-name span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.hud-name span:last-child { font-variant-numeric: tabular-nums; color: var(--gold-hi); flex-shrink: 0; }
+
+.hp-outer {
+  position: relative;
+  height: clamp(12px, 3cqh, 22px);
+  background: rgba(16, 18, 36, 0.85);
+  border: 2.5px solid var(--ink);
+  border-radius: 6px;
+  transform: skewX(-14deg);
+  overflow: hidden;
+  box-shadow: 0 3px 0 rgba(12, 16, 34, 0.72), inset 0 2px 5px rgba(0, 0, 0, 0.6);
+}
+.hud-side.right .hp-outer { transform: skewX(14deg); }
+
+.hp-trail {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  background: #fff185;
+  transition: width 0.35s ease;
+}
+.hp-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  background: linear-gradient(180deg, #ffe066 0%, #ff9914 48%, #f04e18 100%);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.45);
+  transition: width 0.16s ease;
+}
+.hud-side.right .hp-trail,
+.hud-side.right .hp-bar { inset: 0 0 0 auto; }
+.hud-side.right .hp-bar {
+  background: linear-gradient(180deg, #9cf87c 0%, #37d698 48%, #0ea487 100%);
 }
 
 .battle-stage.settled :is(.hp-trail, .hp-bar) { transition: none; }
+
+.hud-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.vs-badge {
+  font-size: clamp(16px, min(5.4cqh, 2.4cqw), 32px);
+  font-weight: 900;
+  font-style: italic;
+  line-height: 0.95;
+  color: var(--gold);
+  text-shadow: 0 3px 0 var(--ink), 0 0 14px rgba(255, 110, 30, 0.75);
+}
+
+.round-tag {
+  padding: 2px clamp(8px, 1cqw, 14px);
+  border-radius: 999px;
+  background: rgba(16, 20, 44, 0.86);
+  border: 2px solid var(--gold);
+  color: var(--gold-hi);
+  font-size: clamp(10px, 1.05cqw, 13px);
+  font-weight: 900;
+  white-space: nowrap;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.45);
+}
+
+/* ==================== 悬浮播放控制条 ==================== */
+.battle-controls {
+  position: absolute;
+  top: clamp(48px, 15.5cqh, 92px);
+  right: clamp(8px, 1.8cqw, 24px);
+  z-index: 16;
+  display: flex;
+  align-items: center;
+  gap: clamp(5px, 0.7cqw, 9px);
+}
+
+.ctrl-pill {
+  height: clamp(26px, 5.8cqh, 36px);
+  padding: 0 clamp(9px, 1.1cqw, 15px);
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: rgba(18, 24, 52, 0.86);
+  color: var(--cream);
+  font-size: clamp(10px, 1.05cqw, 13px);
+  font-weight: 900;
+  box-shadow: 0 3px 0 rgba(10, 14, 30, 0.75);
+  backdrop-filter: blur(6px);
+  white-space: nowrap;
+}
+.ctrl-pill:hover:not(:disabled) { filter: brightness(1.16); transform: translateY(-1px); }
+.ctrl-pill:active:not(:disabled) { transform: translateY(1px); }
+.ctrl-pill[aria-pressed="true"] {
+  background: var(--cyan);
+  color: #05253c;
+}
+.ctrl-pill.accent {
+  background: linear-gradient(180deg, #ffdd57, #ff8f14);
+  color: #361800;
+}
+
+/* ==================== 3D 双团团战斗站位 ==================== */
+.fighter {
+  --size: clamp(156px, min(56cqh, 32cqw), 400px);
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  width: var(--size);
+  height: var(--size);
+  bottom: calc(16.5cqh - var(--size) * 0.208);
+  transition: opacity 0.25s ease;
+}
+
+.fighter-left { left: calc(25cqw - var(--size) * 0.5); }
+.fighter-right { right: calc(25cqw - var(--size) * 0.5); }
+.fighter-right .fighter-rig { transform: scaleX(-1); }
+
+.fighter-rig { position: relative; height: 100%; }
+.fighter-rig canvas {
+  position: absolute;
+  left: -27%;
+  width: 154%;
+  height: 100%;
+  display: block;
+}
+.fighter-rig .tuantuan-img {
+  position: absolute;
+  inset: 12%;
+  width: 76%;
+  height: 76%;
+  object-fit: contain;
+}
+
+.fighter.flash-white .fighter-rig { filter: brightness(1.8) saturate(0.45); }
+
+.fighter-shadow {
+  position: absolute;
+  top: 75%;
+  left: 50%;
+  width: 48%;
+  height: 9%;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(28, 16, 20, 0.56), rgba(40, 24, 18, 0.2) 62%, transparent 74%);
+}
+
+.held-item { position: absolute; left: 60%; top: 60%; width: 29%; transform-origin: 50% 80%; }
+.held-item svg { display: block; width: 100%; }
+
+.status-row {
+  position: absolute;
+  top: 5%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 4px;
+  white-space: nowrap;
+  z-index: 8;
+}
+.status-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(14, 18, 40, 0.86);
+  border: 1.5px solid var(--gold);
+  color: #fff;
+  font-size: clamp(10px, 1cqw, 12px);
+  font-weight: 900;
+}
+
+/* ==================== 招式特效与飘字 ==================== */
+.fx-layer { position: absolute; inset: 0; pointer-events: none; z-index: 9; }
+
+.stage-banner {
+  position: absolute;
+  top: clamp(54px, 17cqh, 108px);
+  left: 50%;
+  transform: translateX(-50%) scale(0.72) skewX(-8deg);
+  opacity: 0;
+  padding: clamp(5px, 1.1cqh, 9px) clamp(16px, 2.2cqw, 28px);
+  border-radius: 10px;
+  border: 2.5px solid var(--ink);
+  font-weight: 900;
+  font-size: clamp(13px, 1.65cqw, 22px);
+  background: linear-gradient(90deg, #ff595e, #ff9f1c);
+  color: #fff;
+  text-shadow: 0 2px 0 var(--ink);
+  box-shadow: 0 5px 0 rgba(18, 20, 42, 0.72), 0 10px 26px rgba(0, 0, 0, 0.45);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  z-index: 13;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.stage-banner.show { opacity: 1; transform: translateX(-50%) scale(1) skewX(-8deg); }
+.stage-banner.revive { background: linear-gradient(90deg, #16b898, #44e6a2); color: #052e20; text-shadow: none; }
+.stage-banner.crit { background: linear-gradient(90deg, #d90429, #ff8800); }
+.stage-banner.slam { top: auto; bottom: clamp(12px, 4cqh, 28px); }
+
+.float-text {
+  position: absolute;
+  transform: translate(-50%, 0);
+  font-weight: 900;
+  font-size: clamp(18px, 2.4cqw, 30px);
+  text-shadow: 0 3px 0 var(--ink), 0 0 12px rgba(0, 0, 0, 0.75);
+  animation: floatUp 1.3s ease-out forwards;
+  white-space: nowrap;
+}
+.float-text.dmg { color: #ff6b6b; }
+.float-text.crit { color: var(--gold); font-size: clamp(24px, 3.2cqw, 40px); }
+.float-text.miss { color: var(--cyan-hi); font-size: clamp(15px, 1.9cqw, 24px); }
+.float-text.heal { color: #5ef2b3; font-size: clamp(20px, 2.5cqw, 30px); }
+.float-text.poison { color: #9cf578; font-size: clamp(17px, 2cqw, 24px); }
+.float-text.status { color: var(--gold-hi); font-size: clamp(14px, 1.65cqw, 20px); }
+
+.dust-fx {
+  position: absolute;
+  width: 38px;
+  height: 20px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 246, 224, 0.78) 0%, rgba(255, 208, 150, 0) 75%);
+  transform: translate(-50%, 0);
+  animation: dustPuff 0.44s ease-out forwards;
+}
+.impact-ring {
+  position: absolute;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 5px solid #fff;
+  transform: translate(-50%, -50%);
+  animation: impactPop 0.34s ease-out forwards;
+}
+.impact-ring.punch { border-color: var(--gold); width: 62px; height: 62px; }
+.impact-ring.crit { border-color: #ff4d6d; border-width: 8px; width: 96px; height: 96px; }
+
+.spark-fx {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--gold);
+  border: 1.5px solid var(--ink);
+  animation: sparkFly 0.38s ease-out forwards;
+}
+.spark-fx.crit { width: 14px; height: 14px; background: #ff4d6d; }
+
+.draw-glint {
+  position: absolute;
+  font-size: 34px;
+  color: #fff3b0;
+  text-shadow: 0 0 14px #ff9f1c;
+  animation: glintPop 0.34s ease-out forwards;
+}
+
+.proj-fx { position: absolute; width: 52px; height: 52px; will-change: left, top, transform; }
+
+.battle-stage.shake-light { animation: stageShakeL 0.18s linear; }
+.battle-stage.shake-heavy { animation: stageShakeH 0.28s linear; }
+
+/* ==================== 可折叠战报抽屉（默认隐藏） ==================== */
+.battle-log {
+  position: absolute;
+  left: clamp(8px, 1.8cqw, 24px);
+  bottom: clamp(8px, 2.5cqh, 18px);
+  width: min(56cqw, 480px);
+  max-height: clamp(92px, 34cqh, 210px);
+  overflow-y: auto;
+  padding: clamp(7px, 1.3cqh, 11px) clamp(10px, 1.3cqw, 14px);
+  border-radius: 14px;
+  background: rgba(13, 17, 38, 0.88);
+  border: 2px solid rgba(255, 219, 102, 0.45);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(8px);
+  font-size: clamp(11px, 1.1cqw, 13px);
+  line-height: 1.55;
+  z-index: 18;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 206, 68, 0.5) transparent;
+}
+.log-line { margin-bottom: 4px; color: #e8eefc; }
+.log-round {
+  display: inline-block;
+  padding: 0 5px;
+  margin-right: 4px;
+  border-radius: 5px;
+  background: rgba(255, 200, 30, 0.22);
+  color: var(--gold-hi);
+  font-size: 10px;
+  font-weight: 900;
+}
+.enemy-name { color: #b8f269; }
+.log-line .dmg { color: #ff757f; font-weight: 900; }
+.log-line .crit { color: var(--gold); font-weight: 900; }
+.log-line .heal { color: #5ef2b3; font-weight: 900; }
+
+/* ==================== 战斗胜负结算横幅 ==================== */
+.battle-result {
+  position: absolute;
+  left: 50%;
+  bottom: clamp(8px, 2.4cqh, 20px);
+  transform: translateX(-50%);
+  width: min(92cqw, 760px);
+  z-index: 22;
+}
+
+.result-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: clamp(10px, 1.8cqw, 22px);
+  padding: clamp(8px, 1.6cqh, 13px) clamp(14px, 2cqw, 22px);
+  border-radius: 16px;
+  border: 2.5px solid var(--gold);
+  background: linear-gradient(110deg, rgba(20, 25, 56, 0.94), rgba(14, 18, 40, 0.96));
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65), 0 0 28px rgba(255, 196, 46, 0.25);
+  backdrop-filter: blur(8px);
+}
+
+.result-copy { min-width: 0; flex: 1; }
+#result-title {
+  margin: 0 0 3px;
+  font-size: clamp(16px, 2.1cqw, 26px);
+  font-weight: 900;
+  text-shadow: 0 2px 0 var(--ink);
+}
+#result-title.win { color: var(--gold); }
+#result-title.lose { color: #ff737d; }
+
+#result-detail {
+  font-size: clamp(11px, 1.15cqw, 14px);
+  color: var(--cream);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.badge-first {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #36e6a8;
+  color: #053322;
+  font-size: 11px;
+  font-weight: 900;
+}
+.lv-up-line { color: var(--gold-hi); font-weight: 900; margin-top: 2px; }
+
+.battle-actions {
+  display: flex;
+  align-items: center;
+  gap: clamp(6px, 1cqw, 12px);
+  flex-shrink: 0;
+}
+
+@container (max-height: 400px) {
+  .hud-row { top: 2cqh; }
+  .battle-controls { top: 18cqh; }
+  .stage-banner { top: 19cqh; }
+  .result-card { padding: 7px 12px; }
+}
+
+@keyframes floatUp {
+  0% { opacity: 0; transform: translate(-50%, 10px) scale(0.7); }
+  20% { opacity: 1; transform: translate(-50%, -8px) scale(1.12); }
+  100% { opacity: 0; transform: translate(-50%, -62px) scale(0.95); }
+}
+@keyframes stageShakeL { 0%, 100% { transform: translate(0, 0); } 25% { transform: translate(-5px, 3px); } 75% { transform: translate(5px, -3px); } }
+@keyframes stageShakeH { 0%, 100% { transform: translate(0, 0); } 20% { transform: translate(-11px, 6px); } 40% { transform: translate(11px, -6px); } 60% { transform: translate(-8px, -5px); } 80% { transform: translate(8px, 5px); } }
+@keyframes dustPuff { 0% { opacity: 0.9; transform: translate(-50%, 0) scale(0.5); } 100% { opacity: 0; transform: translate(-50%, -18px) scale(1.7); } }
+@keyframes impactPop { 0% { opacity: 1; transform: translate(-50%, -50%) scale(0.35); } 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.6); } }
+@keyframes sparkFly {
+  0% { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(0deg); }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--sx)), calc(-50% + var(--sy))) scale(0.3) rotate(180deg); }
+}
+@keyframes glintPop {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.3) rotate(0deg); }
+  45% { opacity: 1; transform: translate(-50%, -50%) scale(1.3) rotate(45deg); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(0.6) rotate(90deg); }
+}

@@ -10,7 +10,7 @@ const require = createRequire(new URL("../tools/tuantuan/package.json", import.m
 const { chromium } = require("playwright-core");
 const root = new URL("../tools/web_client/", import.meta.url);
 const types = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html",
-  ".glb": "model/gltf-binary", ".png": "image/png" };
+  ".glb": "model/gltf-binary", ".png": "image/png", ".webp": "image/webp", ".svg": "image/svg+xml" };
 const server = createServer(async (req, res) => {
   const file = new URL("." + (req.url === "/" ? "/index.html" : req.url), root);
   try {
@@ -23,6 +23,37 @@ const server = createServer(async (req, res) => {
   }
 });
 
+// Layout is always landscape. A portrait phone sees the same cabinet rotated
+// by 90 degrees, so verify touch targets in physical viewport coordinates.
+async function checkLayout(page, controls, battle = false) {
+  const issues = await page.evaluate(({controls, battle}) => {
+    const errors = [];
+    const wide = Math.max(innerWidth, innerHeight), short = Math.min(innerWidth, innerHeight);
+    const root = document.scrollingElement;
+    if (root.scrollWidth > innerWidth + 1 || root.scrollHeight > innerHeight + 1) {
+      errors.push(`page scrolls to ${root.scrollWidth}×${root.scrollHeight}`);
+    }
+    for (const selector of battle ? ["#cabinet", ".battle-window", "#battle-stage"] : ["#cabinet"]) {
+      const el = document.querySelector(selector);
+      if (Math.abs(el.clientWidth - wide) > 1 || Math.abs(el.clientHeight - short) > 1) {
+        errors.push(`${selector} has logical size ${el.clientWidth}×${el.clientHeight}`);
+      }
+    }
+    for (const selector of controls) {
+      const el = document.querySelector(selector);
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || r.left < -1 || r.top < -1 ||
+          r.right > innerWidth + 1 || r.bottom > innerHeight + 1) {
+        errors.push(`${selector} is clipped or hidden`);
+      } else if (!el.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2))) {
+        errors.push(`${selector} is obstructed`);
+      }
+    }
+    return errors;
+  }, {controls, battle});
+  assert.deepEqual(issues, [], `Arcade layout at ${JSON.stringify(page.viewportSize())}: ${issues.join(", ")}`);
+}
+
 const browser = await chromium.launch({
   executablePath: process.env.CHROME_PATH,
   channel: process.env.CHROME_PATH ? undefined : "chrome",
@@ -32,7 +63,7 @@ try {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const url = "http://127.0.0.1:" + server.address().port;
-  const page = await browser.newPage();
+  const page = await browser.newPage({viewport:{width:1280, height:720}});
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
   page.on("websocket", ws => errors.push("offline demo connected to " + ws.url()));
@@ -108,8 +139,18 @@ try {
 
   await page.goto(url);
   await page.click(".companion-art:enabled");
+  await page.click(".companion-rival:enabled");
   assert.equal(await page.locator("#screen-login [data-species]").count(), 0);
+  const menu = ["#btn-practice", "#btn-training", "#btn-adventure"];
+  const playback = ["#btn-speed", "#btn-log", "#btn-skip"];
+  const result = ["#btn-replay-practice", "#btn-close-battle"];
+  await checkLayout(page, menu);
+  assert.equal(await page.isVisible("#login-form"), false);
+  await page.click("#btn-adventure");
   await page.fill("#input-account", "keep-me");
+  await checkLayout(page, ["#input-account", "#btn-login", "#btn-exit-login"]);
+  await page.click("#btn-exit-login");
+  await page.waitForSelector("#login-form", {state:"hidden"});
   await page.evaluate(async () => {
     const {Actor} = await import("./tuantuan/actor.js");
     const {PropRig} = await import("./tuantuan/prop_motion.js");
@@ -159,8 +200,15 @@ try {
   await page.waitForSelector("#body-right canvas");
   assert.equal(await page.locator(".fighter-rig canvas").count(), 2);
   assert.equal(await page.locator(".log-line").count(), 0);
+  await checkLayout(page, playback, true);
+  assert.equal(await page.isVisible("#battle-log"), false);
   await page.click("#btn-speed");
+  await page.click("#btn-log");
+  await page.waitForSelector("#battle-log .log-line");
+  await page.click("#btn-log");
+  await page.waitForSelector("#battle-log", {state:"hidden"});
   await page.waitForSelector("#battle-result:not(.hidden)");
+  await checkLayout(page, result, true);
   const frames = await page.evaluate(() => window.battleFrames);
   assert.deepEqual(frames.scarves, {"body-left":"Y05", "body-right":"G03"});
   assert.equal(frames.logBeforeFirstContact, 0);
@@ -178,31 +226,47 @@ try {
   assert.equal(log.filter(l => l.includes("旋风连拳")).length, 3);
   assert.equal(await page.textContent("#hp-txt-left"), "69 / 100");
   assert.equal(await page.textContent("#hp-txt-right"), "0 / 100");
-  await page.setViewportSize({width:320, height:660});
+  await page.setViewportSize({width:660, height:320});
+  await checkLayout(page, result, true);
   await page.click("#btn-replay-practice");
+  await page.waitForSelector("#body-right canvas");
+  await checkLayout(page, playback, true);
+  await page.setViewportSize({width:320, height:660});
+  await checkLayout(page, playback, true);
   await page.click("#btn-skip");
   await page.waitForSelector("#battle-result:not(.hidden)");
+  await checkLayout(page, result, true);
   assert.deepEqual(await page.locator(".log-line").allTextContents(), log);
   assert.equal(await page.locator("#hp-bar-right").evaluate(el => el.style.width), "0%");
   assert.equal(await page.locator(".battle-window").evaluate(el => el.scrollWidth <= el.clientWidth), true);
   await page.click("#btn-close-battle");
-  assert.equal(await page.locator("#battle-stage canvas:not(.stage-meadow), #fx-layer > *").count(), 0);
+  assert.equal(await page.locator(".fighter-rig canvas, #fx-layer > *").count(), 0);
   assert.equal(await page.inputValue("#input-account"), "keep-me");
+  await checkLayout(page, menu);
   // Standalone prop audition can also be skipped while a mesh is in flight.
+  await page.click("#btn-training");
+  await page.waitForSelector("#training-panel");
+  await checkLayout(page, ["#practice-prop", "#btn-drill", "#link-tuantuan"]);
   assert.equal(await page.locator("#practice-prop optgroup option").count(), 15);
   await page.selectOption("#practice-prop", "1015");
-  await page.click("#btn-practice");
-  await page.waitForFunction(() => !!document.querySelector("#fx-layer canvas.proj-fx"));
+  await page.click("#btn-drill");
+  await page.waitForFunction(() => {
+    const r = document.querySelector("#fx-layer canvas.proj-fx")?.getBoundingClientRect();
+    return r && r.x + r.width/2 > 0 && r.x + r.width/2 < innerWidth &&
+      r.y + r.height/2 > 0 && r.y + r.height/2 < innerHeight;
+  });
   await page.click("#btn-skip");
   await page.waitForSelector("#battle-result:not(.hidden)");
   assert.equal(await page.locator(".log-line").count(), 1);
   assert.match(await page.textContent("#result-title"), /耳机盒/);
   assert.equal(await page.textContent("#hp-txt-right"), "0 / 25");
   await page.click("#btn-close-battle");
-  assert.equal(await page.locator("#battle-stage canvas:not(.stage-meadow), #fx-layer > *").count(), 0);
+  assert.equal(await page.locator(".fighter-rig canvas, #fx-layer > *").count(), 0);
   // A corrupt GLB must still yield distinct, loadable portraits on the two sides.
+  await page.setViewportSize({width:660, height:320});
   await page.route("**/tuantuan.glb", route => route.fulfill({contentType:"model/gltf-binary", body:"invalid"}));
   await page.goto(url);
+  await checkLayout(page, menu);
   await page.click("#btn-practice");
   for (const [side, file] of [["left","portrait.png"],["right","rival.png"]]) {
     const portrait = page.locator(`#body-${side} img.tuantuan-img`);
@@ -214,7 +278,7 @@ try {
   await page.waitForSelector("#battle-result:not(.hidden)");
   await page.click("#btn-close-battle");
   assert.deepEqual(errors, []);
-  console.log("Tuantuan OK: 33 bones, 15 actions, 15 props, Y05/G03 scarves, fallback portraits, scrub, mood, greeting, contact, release, 2x practice, mobile skip, replay, close, no socket.");
+  console.log("Tuantuan OK: 33 bones, 15 actions, 15 props, Y05/G03 scarves, fallback portraits, scrub, mood, greeting, contact, release, 2x practice, landscape, rotation, log, mobile skip, replay, close, no socket.");
 } finally {
   await browser.close();
   server.close();

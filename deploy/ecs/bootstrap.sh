@@ -16,9 +16,9 @@ for port in 19306 19901 19080; do
 done
 install -d -m 0755 "$app" "$app/bin" "$app/web"
 install -m 0644 deploy/ecs/compose.yaml deploy/ecs/nginx.conf "$app/"
-install -m 0644 tools/web_client/*.js tools/web_client/index.html tools/web_client/style.css "$app/web/"
+install -m 0644 tools/web_client/*.js tools/web_client/index.html tools/web_client/*.css "$app/web/"
 install -d -m 0755 "$app/web/tuantuan"
-install -m 0644 tools/web_client/tuantuan/*.{js,html,css,png,glb} "$app/web/tuantuan/"
+install -m 0644 tools/web_client/tuantuan/*.{js,html,css,png,webp,glb} "$app/web/tuantuan/"
 install -d -m 0700 "$conf"
 install -d -m 0755 "$conf/init"
 umask 077
