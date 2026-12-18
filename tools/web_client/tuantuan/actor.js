@@ -114,7 +114,11 @@ export class Actor extends InkView {
     const isHit = name === "Hit";
     const hurt = isHit ? clamp01(soft(beat(u,.34,.56)) * 1.18) : 0;
     const down = name === "KO" ? Math.min(1, u*5) : 0;
-    const joy = name === "Victory" ? Math.min(1,u*5) : 0;
+    const joy = name === "Victory" ? Math.min(1, u*5) : 0;
+    const twirlW = name === "Victory" ? Math.max(0, u - .14) : 0;
+    const twirl = name === "Victory" ? soft(Math.min(1, twirlW / .24)) : 0;
+    // 胜利时平滑起速并持续 360° 转鼻子（u > 1 时无缝延续庆祝循环）
+    const spin = twirlW > 0 ? TAU * 1.65 * (twirlW * twirlW / (twirlW + .16)) : 0;
     const phase = TAU * time * (lazy ? .43 : .77);
     const blink = soft(beat(time % 2.74, 1.48, .094));
     const droop = lazy ? .4 : 0;
@@ -199,9 +203,32 @@ export class Actor extends InkView {
     }
     this.turn("Head", "z", life*free*((shy ? .142 : 0) + .022*Math.sin(phase-.58) + shiver));
     this.turn("Head", "x", life*free*((lazy ? .17 : shy ? .068 : 0) + .14*sad - .08*browAngry));
-    for (let i=1;i<=6;i++) {
-      const lag = Math.sin(phase-.33*i);
-      this.turn("Trunk0"+i, "x", life*free*(.028*lag+.039*punchFollow+.032*bounce+.035*lazy-.037*joy+.048*sad-.045*pain));
+    if (twirl > 0) {
+      // 胜利欢呼：绕 Victory 抬起的鼻轴整圈 360° 挥转，外展中段拉大旋转圆环，并加逐节弹性甩尾
+      this.turn("Trunk01", "x", -.08 * twirl);
+      this.turn("Trunk01", "z", spin);
+      this.turn("Trunk02", "y", .16 * twirl);
+      this.turn("Trunk02", "x", .10 * twirl);
+      for (let i = 3; i <= 6; i++) {
+        const lag = spin - .42 * (i - 2);
+        const flex = .07 * twirl * (i / 6);
+        // 轻微舒展末端内勾，让整个象鼻在前上方甩出饱满醒目的大圆圈
+        const stretch = i === 5 || i === 6 ? .12 * twirl : 0;
+        this.turn("Trunk0" + i, "x", stretch + flex * Math.sin(lag));
+        this.turn("Trunk0" + i, "y", flex * Math.cos(lag));
+      }
+      // 欢呼转鼻时双耳和头毛跟着节拍轻快颤动
+      const cheer = Math.sin(spin) * twirl;
+      for (const [sign, side] of [[1, "L"], [-1, "R"]]) {
+        this.turn("Ear" + side, "z", sign * .11 * cheer);
+        this.turn("EarTip" + side, "z", sign * .15 * Math.sin(spin - .4));
+      }
+      this.turn("Head", "z", .06 * Math.cos(spin) * twirl);
+    } else {
+      for (let i=1;i<=6;i++) {
+        const lag = Math.sin(phase-.33*i);
+        this.turn("Trunk0"+i, "x", life*free*(.028*lag+.039*punchFollow+.032*bounce+.035*lazy-.037*joy+.048*sad-.045*pain));
+      }
     }
     this.turn("Hair", "x", life*(.034*Math.sin(phase-.17)-.16*bounce-.18*punchFollow-.22*browAngry+.12*sad));
     this.turn("Ribbon","z", life*(.09*Math.sin(phase-.38)+.19*punchFollow+.20*bounce));

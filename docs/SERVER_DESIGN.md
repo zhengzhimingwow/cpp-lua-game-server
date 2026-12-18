@@ -1321,3 +1321,7 @@ Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，覆盖 
 **2026-12-18 · H5 角色演出。** 原面部着色器在受击时只做普通眨眼且受击白闪过强，导致表情变化几乎不可见。现扩展 [ink.js](../tools/web_client/tuantuan/ink.js) 增加 `emotion(pain, tear, sad, angry)` 与时间驱动通道，配合 [actor.js](../tools/web_client/tuantuan/actor.js) 眉骨/双耳/头颈/长鼻骨骼联动、[bursts.js](../tools/web_client/tuantuan/bursts.js) 漫画泪滴与怒气粒子、[fighter.js](../tools/web_client/tuantuan/fighter.js) 和 [battle_director.js](../tools/web_client/battle_director.js) 情绪弧线：受击瞬间呈现 `> <` 痛苦痛呼与飞溅泪滴（同步柔和白闪避免遮盖五官），击退后依据血量、重击/暴击、缴械/中毒与连挨状态自然留存为**悲伤落泪**或**气鼓鼓发怒**（倒八怒目、红颊、咬牙怒吼与额角 `💢`），反击与狂扔触发怒打或含泪怒打，倒地保持痛苦落泪，眩晕显示螺旋眼；待机与胜利表情保持不变。协议、游戏服与数据库无改动。
 
 Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，新增断言验证战斗期间 `pain / tear / sad / angry` 四通道均真实触发（`> 0.7`），并通过 6 格高清面部特写与实战截图核对视觉效果，随后已同步发布至阿里云 ECS 并通过全量 SHA-256 与线上 Chrome 校验。
+
+### 团团胜利转鼻子庆祝演出
+
+**2026-12-18 · H5 角色演出。** 在 [actor.js](../tools/web_client/tuantuan/actor.js) 为 `Victory` 动作加入 360° 象鼻挥转与逐节弹性甩尾、节拍摇耳效果，同步作用于战斗胜利、动作预览和主页点击打招呼；[fighter.js](../tools/web_client/tuantuan/fighter.js) 在胜利结算展示期间持续循环转鼻（不再定格），[bursts.js](../tools/web_client/tuantuan/bursts.js) 与 [battle_director.js](../tools/web_client/battle_director.js) 从旋转鼻尖释放金色星星彩光。Chrome Playwright 回归新增鼻尖圆周轨迹断言并通过，同步发布至 ECS 并核对线上全部 33 个 H5 文件一致。

@@ -100,10 +100,32 @@ export function emotionBurst(layer, kind, x, y, scale, dir, speed) {
     transform: dir < 0 ? "scaleX(-1)" : "none",
   });
   const isAnger = kind === "anger";
+  const isStars = kind === "stars";
   const heavy = kind === "tears_heavy";
-  const duration = (isAnger ? 680 : heavy ? 720 : 560) / speed;
+  const duration = (isStars ? 860 : isAnger ? 680 : heavy ? 720 : 560) / speed;
 
-  if (isAnger) {
+  if (isStars) {
+    // 胜利转鼻子吹出的星星彩光
+    const bits = [
+      [star, 46, -56, .95, 54], [wink, -38, -68, .85, -42],
+      [star, 78, -16, .78, 72], [wink, 24, -84, .72, -30],
+      [star, -56, -24, .74, -64], [wink, 62, 26, .66, 48],
+    ];
+    svg.innerHTML = bits.map(([shape]) =>
+      `<g stroke="#693948" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${shape}</g>`
+    ).join("");
+    layer.appendChild(svg);
+    [...svg.children].forEach((node, i) => {
+      node.style.transformOrigin = "0 0";
+      const [, dx, dy, sz, rot] = bits[i];
+      node.animate([
+        { transform: "translate(0px,0px) scale(.2) rotate(0deg)", opacity: 0 },
+        { transform: `translate(${dx * .62}px,${dy * .68}px) scale(${sz * 1.12}) rotate(${rot * .5}deg)`, opacity: 1, offset: .3 },
+        { transform: `translate(${dx}px,${dy}px) scale(${sz}) rotate(${rot}deg)`, opacity: .95, offset: .72 },
+        { transform: `translate(${dx * 1.2}px,${dy - 14}px) scale(${sz * .4}) rotate(${rot * 1.3}deg)`, opacity: 0 },
+      ], { duration: duration * (1 - i * .03), fill: "both" });
+    });
+  } else if (isAnger) {
     svg.innerHTML = `<g>${angerMark}</g><g>${steamPuff}</g><g>${steamPuff}</g>`;
     layer.appendChild(svg);
     const [vein, p1, p2] = svg.children;

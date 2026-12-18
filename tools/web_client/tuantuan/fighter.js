@@ -238,8 +238,24 @@ export class FighterRig {
     this.setFace("ko_cry");
     return this.knockout ??= this.animate(620, t => this.draw("KO", t));
   }
-  playVictory() {
+
+  async playVictory() {
     this.setFace("idle");
-    return this.animate(940, t => this.draw("Victory", t));
+    await this.animate(940, t => this.draw("Victory", t));
+    if (this.destroyed) return;
+    // 结算弹窗展示期间继续保持欢呼姿势并持续转鼻子
+    this.setIdle(false);
+    let u = 1;
+    let last = performance.now();
+    const loop = now => {
+      if (this.destroyed) return;
+      const dt = Math.min(.08, Math.max(0, now - last) / 1000);
+      last = now;
+      this.time += dt;
+      u += dt / .94;
+      this.draw("Victory", u);
+      this.idleFrame = requestAnimationFrame(loop);
+    };
+    this.idleFrame = requestAnimationFrame(loop);
   }
 }

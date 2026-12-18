@@ -145,11 +145,11 @@ export class BattleDirector {
     }
   }
 
-  spawnEmotion(side, kind) {
+  spawnEmotion(side, kind, joint = "Head") {
     const rig = side === 1 ? this.rigL : this.rigR;
-    const head = this.point(side, "Head");
+    const anchor = this.point(side, joint);
     const size = rig.body.clientWidth;
-    emotionBurst(this.dom.fxLayer, kind, head.x, head.y, size / 280, rig.dir, this.speed);
+    emotionBurst(this.dom.fxLayer, kind, anchor.x, anchor.y, size / 280, rig.dir, this.speed);
   }
 
   spawnDrawGlint(side, id) {
@@ -647,9 +647,11 @@ export class BattleDirector {
     stage.dataset.phase = "result";
     if (playerWon) {
       sfx.play("victory");
+      this.spawnEmotion(1, "stars", "Tip");
       await Promise.all([this.rigL.playVictory(), this.rigR.playKO()]);
     } else {
       sfx.play("defeat");
+      this.spawnEmotion(2, "stars", "Tip");
       await Promise.all([this.rigL.playKO(), this.rigR.playVictory()]);
     }
     for (const side of ["L", "R"]) {

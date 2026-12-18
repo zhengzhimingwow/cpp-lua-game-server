@@ -157,6 +157,7 @@ try {
     const seen = window.battleFrames = {
       contacts: [], releases: [], emptyHands: [], scarves: {},
       emotions: { pain: 0, tear: 0, sad: 0, angry: 0 },
+      victoryTips: [],
     };
     // Check the lit fabric on an idle frame, before weapons or hit effects appear.
     function scarfColor(canvas) {
@@ -189,6 +190,7 @@ try {
         seen.emotions.tear = Math.max(seen.emotions.tear, this.emotion.y);
         seen.emotions.sad = Math.max(seen.emotions.sad, this.emotion.z);
         seen.emotions.angry = Math.max(seen.emotions.angry, this.emotion.w);
+        if (clip === "Victory") seen.victoryTips.push(this.point("Tip"));
       }
       if (u === .5 && clip === this.props.move?.clip) {
         seen.contacts.push([clip, this.props.items.length]);
@@ -224,6 +226,9 @@ try {
   for (const key of ["pain", "tear", "sad", "angry"]) {
     assert.ok(frames.emotions[key] > 0.7, `expected ${key} emotion > 0.7, got ${frames.emotions[key]}`);
   }
+  const vxs = frames.victoryTips.map(p => p.x), vys = frames.victoryTips.map(p => p.y);
+  assert.ok(Math.max(...vxs) - Math.min(...vxs) > 0.06 && Math.max(...vys) - Math.min(...vys) > 0.06,
+    "expected Victory trunk tip to twirl in a circle");
   for (const clip of specials) {
     assert.ok(frames.contacts.some(([name, count]) => name === clip && count === (clip === "Fans" ? 2 : 1)),
       `missing ${clip} contact`);
