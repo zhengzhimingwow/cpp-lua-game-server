@@ -1,5 +1,8 @@
-// 大厅、关卡和战报缩略图共用立绘。
-export const tuantuanPortrait = '<img class="tuantuan-img" src="./tuantuan/portrait.png" alt="小象团团" />';
+// 与战斗站位一致，左侧明黄、右侧青柠绿。
+export function tuantuanPortrait(rival = false) {
+  const src = rival ? "./tuantuan/rival.png" : "./tuantuan/portrait.png";
+  return `<img class="tuantuan-img" src="${src}" alt="小象团团" />`;
+}
 
 export function weaponSVG(id) {
   const s = 'stroke="#4a3228" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"';

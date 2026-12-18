@@ -1,6 +1,6 @@
 # 小象团团 · 模型与动作
 
-团团使用 **3D 骨骼动画**。Blender 工程保留蒙皮、骨骼和动作关键帧。H5 加载 [tuantuan.glb](../tools/web_client/tuantuan/tuantuan.glb)，按播放进度计算骨骼姿势，在 WebGL 中实时绘制角色。`portrait.png` 用于加载占位、大厅缩略图和降级展示。
+团团使用 **3D 骨骼动画**。Blender 工程保留蒙皮、骨骼和动作关键帧。H5 加载 [tuantuan.glb](../tools/web_client/tuantuan/tuantuan.glb)，按播放进度计算骨骼姿势，在 WebGL 中实时绘制角色。[明黄与青柠绿领巾](#领巾配色)分别有对应的静态立绘。
 
 ## 复现模型
 
@@ -98,9 +98,20 @@ mkdir -p build-tuan
 node tools/tuantuan/export_props.mjs build-tuan/tuantuan-props.glb
 ```
 
+## 领巾配色
+
+| 配色 | sRGB | 显示位置 | 静态立绘 |
+| --- | --- | --- | --- |
+| Y05 明黄 | `255, 219, 22` · `#FFDB16` | 首页、大厅主角、动作预览、左侧攻方 | [portrait.png](../tools/web_client/tuantuan/portrait.png) |
+| G03 青柠绿 | `178, 213, 69` · `#B2D545` | 关主、挑战列表、右侧守方 | [rival.png](../tools/web_client/tuantuan/rival.png) |
+
+[模型](../tools/tuantuan/mesh.mjs)中只给领巾主体、结和飘带使用 Y05，饰边单独使用奶油色 `#FDF9BB`。守方在[顶点着色器](../tools/web_client/tuantuan/ink.js)中把 Y05 换成 G03，再插值、着色和描边。表中为材质底色，画面会受光照影响。历史战报按原始攻守站位显示，列表中的对方头像与回放中的领巾对应。
+
+换色时同时更新 GLB、着色器和两张立绘。立绘用 450 × 450 透明画布、像素比 1，`Actor` 设置 `span: 5.53`、`center: 2.13`、`yaw: 0.306`，分别以 `rival: false` 和 `rival: true` 调用 `render("Idle", 0.23, 0.35)` 后导出 PNG。右侧由舞台镜像显示。
+
 ## 战报播放
 
-[BattleDirector](../tools/web_client/battle_director.js) 依次读取 `BattleReplay.events`。攻守双方共用一次 GLB 下载，各自克隆骨架和播放状态。攻方戴橙领巾，守方戴青领巾。显示外观与历史快照的形象字段解耦。关主、玩家昵称、等级和技能仍来自各自的数据。
+[BattleDirector](../tools/web_client/battle_director.js) 依次读取 `BattleReplay.events`。攻守双方共用一次 GLB 下载，各自克隆骨架和播放状态。显示外观与历史快照的形象字段解耦。关主、玩家昵称、等级和技能仍来自各自的数据。
 
 [FighterRig](../tools/web_client/tuantuan/fighter.js) 把冲锋、击退和跳跃位移叠加到片段上。普通攻击在接触姿势同步显示战报、受击动作与生命变化，投掷在手掌或鼻尖的离手位置创建飞行道具，抵达对方后触发反馈。同回合的旋风连拳合并往返位移，每拳仍逐条读取服务端结果。跳过时直接使用末条事件的双方生命与战报胜方，重建战斗日志。关闭弹窗会停止两侧动画并释放各自的 WebGL 资源。
 
@@ -114,5 +125,7 @@ node tools/tuantuan/export_props.mjs build-tuan/tuantuan-props.glb
 npm ci --prefix tools/tuantuan
 npm test --prefix tools/tuantuan
 ```
+
+2026-12-18，Chrome 回归通过。测试读取友谊赛双方待机帧，检查明黄和青柠绿的显示位置，并模拟模型损坏，验证两张立绘均能加载、跳过及结算。
 
 [浏览器测试](../tests/test_tuantuan.mjs)核对骨骼数量、15 段动作、15 件道具的握点、双扇和鼻尖姿势、投掷离手、单件试招、暂停和进度、性格保存、首页互动、免登录战报、跳过重播后的日志与生命，以及关闭后的画布清理。2026-12-13 在 Chrome 通过。另以测试数据检查挥击、投掷、跳砸、复活和模型请求失败时的立绘降级与结算。用隔离的临时 MySQL 和 GameSvr 验证正式创角、首通、升级三选一和战报回放，详见[开发日志](SERVER_DESIGN.md#小象团团与战报演出)。

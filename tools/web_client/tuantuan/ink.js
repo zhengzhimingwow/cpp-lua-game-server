@@ -3,6 +3,7 @@ export const vertex = `
 #include <common>
 #include <colorspace_pars_fragment>
 #include <skinning_pars_vertex>
+uniform float rival;
 varying vec3 pos, n, local, pig;
 varying float occ;
 void main(){
@@ -16,13 +17,17 @@ void main(){
  pos = world.xyz;
  local = (position - vec3(0.,2.725,.07))/vec3(1.082,1.07,1.06);
  pig = sRGBTransferOETF(vec4(color.rgb,1.)).rgb;
+ // Y05 明黄只用于领巾、结和飘带。先换成 G03 青柠绿，再与奶油边插值。
+ if (rival > .5 && distance(pig * 255., vec3(255.,219.,22.)) < 1.) {
+   pig = vec3(178.,213.,69.) / 255.;
+ }
  occ = .28 * (1.-smoothstep(.08,.48,abs(pos.y-1.77)));
  gl_Position = projectionMatrix * viewMatrix * world;
 }
 `;
 
 export const fragment = `
-uniform float kind, rival;
+uniform float kind;
 uniform vec4 face, affect;
 // Draw the eyes and smile in head space. The gaze stays on the rounded face as it turns.
 float shape(float d){
@@ -98,14 +103,10 @@ vec3 expression(vec3 color, vec3 p) {
    float contact=exp(-max(.0,pos.y)*10.);
    float ao=exp(-occ*.528-contact*.34);
 
-   vec3 albedo=pig;
-   // 保留奶油饰边，只有对手的橙色领巾变为蓝绿色。
-   float fabric=smoothstep(.31,.45,pig.r-pig.g)*(1.-smoothstep(.22,.37,pig.b));
-   albedo=mix(albedo,vec3(.11,.65,.634),rival*fabric);
    float step1=smoothstep(-.25,-.07,lit-.28*occ);
    float step2=smoothstep(.23,.49,lit-.21*occ);
    vec3 wash=vec3(.769,.747,.824)+vec3(.149,.151,.107)*step1+vec3(.088,.084,.064)*step2;
-   vec3 b=albedo*wash;
+   vec3 b=pig*wash;
    b*=1.-.052*pow(abs(1.-dot(eye,N)),2.);
    b=mix(b,b*vec3(.875,.836,.902),smoothstep(.46,1.72,occ));
    vec3 sunshine=vec3(1.,.845,.56);

@@ -34,7 +34,7 @@ export class FighterRig {
     } catch (e) {
       // 静态立绘也能跟随舞台移动，战报仍可播放、跳过和结算。
       console.warn("团团 3D 模型暂不可用，使用立绘播放", e);
-      canvas.insertAdjacentHTML("afterend", tuantuanPortrait);
+      canvas.insertAdjacentHTML("afterend", tuantuanPortrait(this.dir === -1));
       canvas.remove();
       this.fallback = document.createElement("div");
       this.fallback.className = "held-item";

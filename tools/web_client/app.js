@@ -218,7 +218,7 @@ function renderPvpTargets() {
     const maxed = !t.is_bot && t.period_attacked >= t.period_limit;
     return `
       <div class="stage-row ${maxed ? "locked" : ""}">
-        <div class="stage-avatar">${tuantuanPortrait}</div>
+        <div class="stage-avatar">${tuantuanPortrait(true)}</div>
         <div class="stage-info">
           <div class="stage-title">
             ${escapeHtml(t.name)}
@@ -259,7 +259,7 @@ function renderRecords() {
     const roleTag = r.is_attacker ? "主动出击" : "遭人偷袭";
     return `
       <div class="stage-row">
-        <div class="stage-avatar">${tuantuanPortrait}</div>
+        <div class="stage-avatar">${tuantuanPortrait(r.is_attacker)}</div>
         <div class="stage-info">
           <div class="stage-title">
             ${escapeHtml(r.opponent_name)}
@@ -360,7 +360,7 @@ function renderStages(p) {
     const paid = uses && !uses.free_left && uses.paid_left > 0;
     return `
       <div class="stage-row ${locked ? "locked" : ""} ${cleared ? "cleared" : ""}">
-        <div class="stage-avatar">${tuantuanPortrait}</div>
+        <div class="stage-avatar">${tuantuanPortrait(true)}</div>
         <div class="stage-info">
           <div class="stage-title">
             <span class="stage-num">第${st.id}关</span> ${st.name}
@@ -565,7 +565,7 @@ function createDirector() {
 
 window.addEventListener("DOMContentLoaded", () => {
   $("input-ws").value = gameEndpoint(window.location.href);
-  $("hero-avatar").innerHTML = tuantuanPortrait;
+  $("hero-avatar").innerHTML = tuantuanPortrait();
 
   $("login-form").onsubmit = (event) => {
     event.preventDefault();

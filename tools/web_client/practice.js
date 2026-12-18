@@ -7,8 +7,8 @@ function event(round, actor_side, action_type, damage, attacker_hp_after, defend
 }
 
 export const PRACTICE_REPLAY = {
-  attacker: { name: "团团·橙", level: 1, hp_max: 100, skill_ids: [2002], weapon_ids: [1005,1007,1008] },
-  defender: { name: "团团·青", level: 1, hp_max: 100, skill_ids: [], weapon_ids: [1010,1014] },
+  attacker: { name: "团团·明黄", level: 1, hp_max: 100, skill_ids: [2002], weapon_ids: [1005,1007,1008] },
+  defender: { name: "团团·青柠", level: 1, hp_max: 100, skill_ids: [], weapon_ids: [1010,1014] },
   winner_side: 1,
   events: [
     event(1, 1, ACTION.WEAPON_ATK, 15, 100, 85, 0, 1005),

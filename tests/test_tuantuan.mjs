@@ -113,11 +113,33 @@ try {
   await page.evaluate(async () => {
     const {Actor} = await import("./tuantuan/actor.js");
     const {PropRig} = await import("./tuantuan/prop_motion.js");
-    const seen = window.battleFrames = { contacts: [], releases: [], emptyHands: [] };
+    const seen = window.battleFrames = { contacts: [], releases: [], emptyHands: [], scarves: {} };
+    // Check the lit fabric on an idle frame, before weapons or hit effects appear.
+    function scarfColor(canvas) {
+      const ctx = document.createElement("canvas").getContext("2d");
+      ctx.canvas.width = canvas.width;
+      ctx.canvas.height = canvas.height;
+      ctx.drawImage(canvas, 0, 0);
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let yellow = 0, lime = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+        if (g > 140 && b < 45 && r - g > 15 && r - g < 55) yellow++;
+        if (g > 140 && b < 95 && g - r > 12) lime++;
+      }
+      if (yellow > 50 && yellow > lime) return "Y05";
+      if (lime > 50 && lime > yellow) return "G03";
+      return "unknown";
+    }
     // FighterRig also samples for distance calculations. Only count visible frames.
     const render = Actor.prototype.render;
     Actor.prototype.render = function (clip, u, ...args) {
       render.call(this, clip, u, ...args);
+      const canvas = this.gl.domElement;
+      const side = canvas.parentElement?.id;
+      if (clip === "Idle" && (side === "body-left" || side === "body-right")) {
+        seen.scarves[side] ??= scarfColor(canvas);
+      }
       if (u === .5 && clip === this.props.move?.clip) {
         seen.contacts.push([clip, this.props.items.length]);
         seen.logBeforeFirstContact ??= document.querySelectorAll(".log-line").length;
@@ -140,6 +162,7 @@ try {
   await page.click("#btn-speed");
   await page.waitForSelector("#battle-result:not(.hidden)");
   const frames = await page.evaluate(() => window.battleFrames);
+  assert.deepEqual(frames.scarves, {"body-left":"Y05", "body-right":"G03"});
   assert.equal(frames.logBeforeFirstContact, 0);
   for (const clip of specials) {
     assert.ok(frames.contacts.some(([name, count]) => name === clip && count === (clip === "Fans" ? 2 : 1)),
@@ -177,8 +200,21 @@ try {
   assert.equal(await page.textContent("#hp-txt-right"), "0 / 25");
   await page.click("#btn-close-battle");
   assert.equal(await page.locator("#battle-stage canvas:not(.stage-meadow), #fx-layer > *").count(), 0);
+  // A corrupt GLB must still yield distinct, loadable portraits on the two sides.
+  await page.route("**/tuantuan.glb", route => route.fulfill({contentType:"model/gltf-binary", body:"invalid"}));
+  await page.goto(url);
+  await page.click("#btn-practice");
+  for (const [side, file] of [["left","portrait.png"],["right","rival.png"]]) {
+    const portrait = page.locator(`#body-${side} img.tuantuan-img`);
+    await portrait.waitFor();
+    assert.equal(await portrait.getAttribute("src"), "./tuantuan/" + file);
+    await portrait.evaluate(img => img.decode());
+  }
+  await page.click("#btn-skip");
+  await page.waitForSelector("#battle-result:not(.hidden)");
+  await page.click("#btn-close-battle");
   assert.deepEqual(errors, []);
-  console.log("Tuantuan OK: 33 bones, 15 actions, 15 props, scrub, mood, greeting, contact, release, 2x practice, mobile skip, replay, close, no socket.");
+  console.log("Tuantuan OK: 33 bones, 15 actions, 15 props, Y05/G03 scarves, fallback portraits, scrub, mood, greeting, contact, release, 2x practice, mobile skip, replay, close, no socket.");
 } finally {
   await browser.close();
   server.close();

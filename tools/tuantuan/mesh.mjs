@@ -17,7 +17,7 @@ function smooth(a, b, x) {
 }
 
 const skin = 0xb3badc, blue = 0x545587, deep = 0x404066, peach = 0xffaea1;
-const gold = 0xffbf38, red = 0xfd6527, milk = 0xffe7cd;
+const gold = 0xffbf38, milk = 0xffe7cd;
 const sphere = new T.SphereGeometry(1, 20, 14);
 const trunkSegments = 48, trunkSides = 24;
 const sides = [-1, 1];
@@ -204,23 +204,26 @@ function nose(head) {
 
 function kerchief(chest) {
   const scarf = group(chest, 0, .765, 0);
-  // V-shaped hem with a cream stripe.
-  shell(scarf, red, 64, 40, (u, v) => {
+  const yellow = 0xffdb16; // Y05
+  // Keep the cream stripe independent of the fabric's base color.
+  const fabric = new T.Color(yellow).convertLinearToSRGB().toArray();
+  const cream = new T.Color(0xfdf9bb).convertLinearToSRGB().toArray();
+  shell(scarf, 0xffffff, 64, 40, (u, v) => {
     const h = max(0, cos(u)) ** 3 * (1 - abs(sin(u)) * .84);
     const y = .061 - .24 * v - .568 * v * h;
     const wrinkle = .024 * sin(3.2 * PI * v + .6 * h) * sin(PI * v) + .011 * sin(u * 16) * h;
     const r = .713 + .135 * sin(PI * (v * .74 + .15)) + .134 * v * h + wrinkle;
-    const tint = v > .631 && v < .814 ? [1, 2.47, 4.79] : [1, 1, 1];
+    const tint = v > .631 && v < .814 ? cream : fabric;
     return [r * sin(u), y, (r - .043 + .052 * h) * cos(u), ...tint];
   }, true);
-  egg(scarf, red, [0, -.063, 0], [.796, .167, .749], .85, .94);
+  egg(scarf, yellow, [0, -.063, 0], [.796, .167, .749], .85, .94);
   const knot = group(scarf, -.672, -.117, .52);
-  for (const dx of [-.041, .046]) ball(knot, red, dx, 0, 0, .102, .147, .133).rotation.z = -.21;
+  for (const dx of [-.041, .046]) ball(knot, yellow, dx, 0, 0, .102, .147, .133).rotation.z = -.21;
   const ribbon = group(knot);
   for (const [y, z] of [[-.24, -.066], [-.03, .573]]) {
     const tie = group(ribbon);
     tie.rotation.set(0, y, z);
-    const leaf = curve(tie, red, [[0, 0, 0], [-.227, .042, .005], [-.45, .064, .043], [-.706, -.012, .051]],
+    const leaf = curve(tie, yellow, [[0, 0, 0], [-.227, .042, .005], [-.45, .064, .043], [-.706, -.012, .051]],
       t => .167 * (.038 + sin(PI * t ** .82) ** .86), [0, 1, 0]);
     leaf.scale.z = .52;
   }
