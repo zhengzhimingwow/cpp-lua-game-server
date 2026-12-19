@@ -10,246 +10,104 @@
   <link rel="stylesheet" href="./tuantuan/stage.css" />
 </head>
 <body>
-  <div id="cabinet">
-    <!-- 顶部浮层系统条（标题页与大厅共用，进入全屏战斗时自动退至底层） -->
-    <div class="hud-global" aria-label="系统控制">
-      <div id="conn-pill" class="conn-pill" title="服务器连接状态">
-        <span id="conn-dot" class="conn-dot"></span>
-        <span id="conn-text">未连接</span>
+  <div id="cabinet" data-logged-in="false">
+    <!-- ==================== 顶部常驻商业资源与状态栏 ==================== -->
+    <header class="game-topbar">
+      <!-- 左侧：未登录显示品牌徽章，登录后显示主角资料与经验条 -->
+      <div id="topbar-guest" class="topbar-brand">
+        <img class="brand-avatar" src="./tuantuan/portrait.png" alt="小象团团" />
+        <div class="brand-copy">
+          <strong>小象团团 · 街头乐斗</strong>
+          <span>天台实时战区 · 边打边管背包</span>
+        </div>
       </div>
-      <button id="btn-mute" class="icon-pill" type="button" aria-label="切换音效">
-        <svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.48 4.48 0 0 0 2.5-4zm0-8.5v2.06A7 7 0 0 1 19 12a7 7 0 0 1-2.5 5.44v2.06A9 9 0 0 0 21 12a9 9 0 0 0-4.5-8.5z"/></svg>
-        <span class="mute-label">音效开</span>
-      </button>
-    </div>
 
-    <main class="screens">
-      <!-- ==================== 界面 1：横版街头主标题页 ==================== -->
-      <section id="screen-login" class="screen-title" aria-label="游戏主界面">
-        <div class="title-sunbeams" aria-hidden="true"></div>
-
-        <header class="title-header">
-          <img class="title-logo" src="./tuantuan/title.webp" alt="小象团团 · 街头乐斗" />
-        </header>
-
-        <!-- 天台双团团实时 3D 对峙（点击即可跳跃互动） -->
-        <div class="title-actors">
-          <button type="button" class="companion-btn companion-art" disabled title="点一下，和明黄团团打招呼" aria-label="和明黄团团打招呼">
-            <img src="./tuantuan/portrait.png" alt="小象团团·明黄" />
-          </button>
-          <button type="button" class="companion-btn companion-rival" disabled title="点一下，和青柠团团打招呼" aria-label="和青柠团团打招呼">
-            <img src="./tuantuan/rival.png" alt="小象团团·青柠" />
-          </button>
-        </div>
-
-        <!-- 底部街机主功能菜单 -->
-        <nav class="title-dock" aria-label="主菜单">
-          <button id="btn-practice" class="arcade-btn cyan" type="button">
-            <svg class="dock-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
-            <span class="btn-text"><strong>友谊试玩</strong><small>免登录演示</small></span>
-          </button>
-          <button id="btn-adventure" class="arcade-btn gold primary-cta" type="button">
-            <svg class="dock-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.92 5H5l9 9 1-.94m4.96 6.06-.84.84a1 1 0 0 1-1.41 0l-3.12-3.12-2.68 2.66-1.41-1.41 1.42-1.42L3 7.75V3h4.75l8.92 8.92 1.42-1.42 1.41 1.41-2.67 2.67 3.12 3.12c.4.4.4 1.03 0 1.42M14.2 10.7 19 5.9V3h-2.9l-4.8 4.8 1.41 1.41 1.49 1.49M5 17.59 6.41 19l3.18-3.18-1.41-1.41L5 17.59z"/></svg>
-            <span class="btn-text"><strong>街头冒险</strong><small>登录闯关乐斗</small></span>
-          </button>
-          <button id="btn-training" class="arcade-btn violet" type="button">
-            <svg class="dock-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="4.8" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
-            <span class="btn-text"><strong>道场试招</strong><small>15件道具展演</small></span>
-          </button>
-        </nav>
-
-        <!-- 道场试招浮层 -->
-        <div id="training-overlay" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="道场试招">
-          <div id="training-panel" class="game-sheet training-sheet">
-            <div class="sheet-head">
-              <div class="sheet-title"><span class="sheet-emblem">🎯</span>道场试招 · 趣味道具</div>
-              <button id="btn-close-training" class="sheet-close" type="button" aria-label="关闭道场试招">✕</button>
-            </div>
-            <div class="training-body">
-              <div class="training-preview">
-                <div id="training-icon" class="training-icon-pedestal"></div>
-                <div class="training-meta">
-                  <div id="training-weapon-name" class="training-weapon-name">尖叫鸡</div>
-                  <div id="training-weapon-tag" class="training-weapon-tag">武器</div>
-                  <p id="practice-desc" class="training-desc">挑一件顺手家伙，看团团现场演示出手、抛投和命中特效。</p>
-                </div>
-              </div>
-              <div class="training-controls">
-                <label class="select-label" for="practice-prop">选择试招道具</label>
-                <select id="practice-prop" aria-label="选择单件道具试招">
-                  <optgroup label="单件道具试招"></optgroup>
-                </select>
-                <div id="training-chips" class="training-chips" aria-label="快捷道具栏"></div>
-              </div>
-            </div>
-            <div class="sheet-foot">
-              <a id="link-tuantuan" class="arcade-btn navy small" href="./tuantuan/index.html" target="_blank" rel="noopener">
-                <span>🎬 3D 动作与道具展厅 ↗</span>
-              </a>
-              <button id="btn-drill" class="arcade-btn gold small" type="button">
-                <span>▶ 立即试招</span>
-              </button>
-            </div>
+      <div id="topbar-hero" class="hero-plate hidden">
+        <div id="hero-avatar" class="hero-medallion"></div>
+        <div class="hero-identity">
+          <div class="hero-name-row">
+            <span id="hero-name">团团</span>
+            <span id="hero-level" class="lv-pill">Lv.1</span>
+            <span class="power-pill">🔥 <b id="hero-power">0</b></span>
+          </div>
+          <div class="exp-row">
+            <div class="exp-wrap"><div id="exp-bar" class="exp-fill"></div></div>
+            <span id="exp-text" class="exp-txt">0/100</span>
           </div>
         </div>
+      </div>
 
-        <!-- 街头冒险登录浮层（默认隐藏，保持标题页纯净商业视觉） -->
-        <div id="login-overlay" class="sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="登录进入街头">
-          <form id="login-form" class="game-sheet login-sheet">
-            <div class="sheet-head">
-              <div class="sheet-title"><span class="sheet-emblem">⚔</span>街头通行证 · 登录进服</div>
-              <button id="btn-exit-login" class="sheet-close" type="button" aria-label="返回主界面">✕</button>
-            </div>
-            <div class="login-body">
-              <div class="login-hero-badge">
-                <img src="./tuantuan/portrait.png" alt="小象团团" />
-                <div>
-                  <strong>小象团团</strong>
-                  <span>首次登录自动创角 · 已有账号读取原档</span>
-                </div>
-              </div>
-              <div class="form-grid">
-                <div class="field">
-                  <label for="input-account">试玩账号</label>
-                  <input id="input-account" value="player_001" maxlength="64" required autocomplete="username" />
-                </div>
-                <div class="field">
-                  <label for="input-name">角色昵称</label>
-                  <input id="input-name" value="团团" maxlength="64" />
-                </div>
-                <div class="field field-wide">
-                  <label for="input-ws">游戏服 WebSocket 地址</label>
-                  <input id="input-ws" type="url" required />
-                </div>
-              </div>
-            </div>
-            <div class="sheet-foot login-foot">
-              <span class="login-hint">请使用独立试玩账号，勿填写真实密码</span>
-              <button id="btn-login" class="arcade-btn gold small" type="submit">⚔ 登录并踏上天台</button>
-            </div>
-          </form>
-        </div>
-      </section>
+      <!-- 中右：资源胶囊（登录后展示体力与金币）+ 系统连接与音效 -->
+      <div class="topbar-right">
+        <div id="topbar-resources" class="resource-strip hidden">
+          <button id="btn-open-upgrade" class="upgrade-alert hidden" type="button"></button>
 
-      <!-- ==================== 界面 2：商业横版游戏主大厅 ==================== -->
-      <section id="screen-lobby" class="screen-lobby hidden" aria-label="游戏主大厅">
-        <!-- 顶部商业游戏资源状态条 -->
-        <header class="lobby-topbar">
-          <div class="hero-plate">
-            <div id="hero-avatar" class="hero-medallion"></div>
-            <div class="hero-identity">
-              <div class="hero-name-row">
-                <span id="hero-name">团团</span>
-                <span id="hero-level" class="lv-pill">Lv.1</span>
-                <span class="power-pill">🔥 <b id="hero-power">0</b></span>
-              </div>
-              <div class="exp-row">
-                <div class="exp-wrap"><div id="exp-bar" class="exp-fill"></div></div>
-                <span id="exp-text" class="exp-txt">EXP 0 / 100</span>
-              </div>
+          <div class="res-pill stamina-pill">
+            <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ffdb16" stroke="#7a3200" stroke-width="1.4" d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>
+            <div class="res-val">
+              <b id="stamina-val">100/100</b>
+              <small id="stamina-cd">已满</small>
             </div>
+            <button id="btn-refresh" class="res-refresh" type="button" title="刷新角色与体力" aria-label="刷新体力">↻</button>
           </div>
 
-          <div class="resource-strip">
-            <div class="res-pill stamina-pill">
-              <svg class="res-svg bolt" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ffdb16" stroke="#7a3200" stroke-width="1.4" d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>
-              <div class="res-val">
-                <b id="stamina-val">100/100</b>
-                <small id="stamina-cd">已满</small>
-              </div>
-              <button id="btn-refresh" class="res-refresh" type="button" title="刷新角色与体力" aria-label="刷新体力">↻</button>
-            </div>
-
-            <div class="res-pill bag-pill">
-              <div id="item-list" class="item-list" aria-live="polite"></div>
-              <button id="btn-items" class="res-refresh" type="button" title="刷新背包物品" aria-label="刷新背包">↻</button>
-            </div>
-          </div>
-        </header>
-
-        <!-- 主舞台：左侧 3D 活主角展台 + 右侧可视化关卡/玩法面板 -->
-        <div class="lobby-body">
-          <!-- 左区：天台主场 3D 小象团团 + 简洁可视化属性胶囊 -->
-          <aside class="hero-showcase" aria-label="我的团团">
-            <div class="showcase-stage">
-              <button id="btn-open-upgrade" class="upgrade-alert hidden" type="button"></button>
-              <div class="showcase-halo" aria-hidden="true"></div>
-              <button id="lobby-tuantuan" type="button" class="lobby-actor-btn" disabled title="点一下，和团团互动" aria-label="和团团互动">
-                <img src="./tuantuan/portrait.png" alt="小象团团" />
-              </button>
-              <div class="showcase-loadout" id="showcase-loadout" aria-label="已领悟武库缩略"></div>
-            </div>
-
-            <div class="showcase-stats">
-              <div id="stat-grid" class="stat-grid"></div>
-            </div>
-          </aside>
-
-          <!-- 右区：商业横版玩法板 -->
-          <section class="mission-deck" aria-label="玩法与战报">
-            <div class="deck-tabs" role="tablist">
-              <button id="tab-pve" class="deck-tab active" type="button" role="tab">
-                <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 4 6v6c0 5.25 3.4 10.15 8 11.5 4.6-1.35 8-6.25 8-11.5V6l-8-4zm0 4.2L17 8.7v3.3c0 3.7-2.2 7.2-5 8.4-2.8-1.2-5-4.7-5-8.4V8.7l5-2.5z"/></svg>
-                <span>街头踢馆</span>
-              </button>
-              <button id="tab-pvp" class="deck-tab" type="button" role="tab">
-                <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.92 5H5l9 9 1-.94m4.96 6.06-.84.84a1 1 0 0 1-1.41 0l-3.12-3.12-2.68 2.66-1.41-1.41 1.42-1.42L3 7.75V3h4.75l8.92 8.92 1.42-1.42 1.41 1.41-2.67 2.67 3.12 3.12c.4.4.4 1.03 0 1.42M14.2 10.7 19 5.9V3h-2.9l-4.8 4.8 1.41 1.41 1.49 1.49M5 17.59 6.41 19l3.18-3.18-1.41-1.41L5 17.59z"/></svg>
-                <span>异步乐斗</span>
-              </button>
-              <button id="tab-records" class="deck-tab" type="button" role="tab">
-                <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-2 14H7v-2h10v2zm0-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
-                <span>战报复仇</span>
-                <span id="revenge-dot" class="red-dot hidden">0</span>
-              </button>
-              <button id="tab-arsenal" class="deck-tab" type="button" role="tab">
-                <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18 6h-2a4 4 0 0 0-8 0H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zm-6-2a2 2 0 0 1 2 2h-4a2 2 0 0 1 2-2zm4 10H8v-2h8v2z"/></svg>
-                <span>武库图鉴</span>
-                <span id="arsenal-count" class="count-pill">0</span>
-              </button>
-            </div>
-
-            <div id="panel-pve" class="deck-panel">
-              <div class="panel-bar">
-                <span class="panel-title">都市十霸 · 踢馆挑战</span>
-                <span class="panel-meta">⚡ -10 体力 · 升级回满</span>
-              </div>
-              <div id="stage-list" class="card-grid"></div>
-            </div>
-
-            <div id="panel-pvp" class="deck-panel hidden">
-              <div class="panel-bar">
-                <span class="panel-title">同级天台切磋（离线镜像）</span>
-                <button id="btn-pvp-refresh" class="mini-action" type="button">🔄 换一批</button>
-              </div>
-              <div id="pvp-list" class="card-grid"></div>
-            </div>
-
-            <div id="panel-records" class="deck-panel hidden">
-              <div class="panel-bar">
-                <span class="panel-title">最近 30 场战报 · 24h 内 -5 体力复仇</span>
-                <button id="btn-rec-refresh" class="mini-action" type="button">🔄 刷新</button>
-              </div>
-              <div id="record-list" class="record-stack"></div>
-            </div>
-
-            <div id="panel-arsenal" class="deck-panel hidden">
-              <div class="panel-bar">
-                <span class="panel-title">已领悟武器与绝招</span>
-                <span id="arsenal-summary" class="panel-meta"></span>
-              </div>
-              <div id="arsenal-list" class="arsenal-grid"></div>
-            </div>
-          </section>
+          <button id="btn-quick-bag" class="res-pill coin-quick" type="button" title="查看背包">
+            <svg class="coin-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#ffcf24" stroke="#8f4300" stroke-width="2"/><circle cx="12" cy="12" r="6.8" fill="#ffe873" stroke="#d97700" stroke-width="1.4"/><text x="12" y="15.5" text-anchor="middle" font-size="10" font-weight="900" fill="#8f4300">¥</text></svg>
+            <b id="top-gold">0</b>
+          </button>
         </div>
-      </section>
-    </main>
 
-    <!-- ==================== 界面 3：全屏街机战斗舞台 ==================== -->
-    <div id="battle-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="战斗回放">
-      <div class="battle-window">
+        <div class="sys-pills" aria-label="系统控制">
+          <div id="conn-pill" class="conn-pill" title="服务器连接状态">
+            <span id="conn-dot" class="conn-dot"></span>
+            <span id="conn-text">未连接</span>
+          </div>
+          <button id="btn-mute" class="icon-pill" type="button" aria-label="切换音效">
+            <svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.48 4.48 0 0 0 2.5-4zm0-8.5v2.06A7 7 0 0 1 19 12a7 7 0 0 1-2.5 5.44v2.06A9 9 0 0 0 21 12a9 9 0 0 0-4.5-8.5z"/></svg>
+            <span class="mute-label">音效开</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ==================== 单一主界面：左常驻战斗舞台 + 右常驻功能面板 ==================== -->
+    <main id="workspace" class="workspace">
+      <!-- 左侧：常驻天台战斗显示区（待机与战斗无缝切换，绝不遮挡右侧功能区） -->
+      <section id="arena-pane" class="arena-pane" data-mode="standby" aria-label="天台战斗舞台">
         <div id="battle-stage" class="battle-stage">
-          <!-- 格斗游戏顶部双血条与回合徽章 -->
-          <div class="hud-row">
+          <!-- 待机态：品牌 Logo / 关卡预告 + 双 3D 团团互动 + 快捷开战条 -->
+          <div id="arena-standby" class="arena-standby">
+            <div class="standby-banner">
+              <img id="standby-logo" class="standby-logo" src="./tuantuan/title.webp" alt="小象团团 · 街头乐斗" />
+              <div id="standby-status" class="standby-status hidden">
+                <span class="standby-chip">🥊 天台战区</span>
+                <strong id="standby-target-title">准备挑战第 1 关</strong>
+              </div>
+            </div>
+
+            <div class="standby-actors">
+              <button type="button" class="companion-btn companion-art" disabled title="点一下，和明黄团团打招呼" aria-label="和明黄团团打招呼">
+                <img src="./tuantuan/portrait.png" alt="小象团团·明黄" />
+              </button>
+              <button type="button" class="companion-btn companion-rival" disabled title="点一下，和青柠团团打招呼" aria-label="和青柠团团打招呼">
+                <img src="./tuantuan/rival.png" alt="小象团团·青柠" />
+              </button>
+            </div>
+
+            <div class="standby-dock">
+              <button id="btn-practice" class="arcade-btn cyan small" type="button">
+                <svg class="dock-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+                <span>友谊试玩</span>
+              </button>
+              <button id="btn-quick-fight" class="arcade-btn gold small hidden" type="button">
+                <svg class="dock-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.92 5H5l9 9 1-.94m4.96 6.06-.84.84a1 1 0 0 1-1.41 0l-3.12-3.12-2.68 2.66-1.41-1.41 1.42-1.42L3 7.75V3h4.75l8.92 8.92 1.42-1.42 1.41 1.41-2.67 2.67 3.12 3.12c.4.4.4 1.03 0 1.42M14.2 10.7 19 5.9V3h-2.9l-4.8 4.8 1.41 1.41 1.49 1.49M5 17.59 6.41 19l3.18-3.18-1.41-1.41L5 17.59z"/></svg>
+                <span id="quick-fight-label">挑战第1关</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 战斗态：顶部双血条与回合徽章 -->
+          <div id="battle-hud" class="hud-row hidden">
             <div class="hud-side left">
               <div class="hud-avatar hero"><img src="./tuantuan/portrait.png" alt="" /></div>
               <div class="hud-meter">
@@ -272,8 +130,8 @@
             </div>
           </div>
 
-          <!-- 精简悬浮战中控制按钮（不遮挡舞台角色） -->
-          <div class="battle-controls" aria-label="战斗播放控制">
+          <!-- 战斗态：精简悬浮控制（倍速 / 战报抽屉 / 跳过） -->
+          <div id="battle-controls" class="battle-controls hidden" aria-label="战斗播放控制">
             <button id="btn-speed" class="ctrl-pill" type="button">1x 倍速</button>
             <button id="btn-log" class="ctrl-pill" type="button" aria-pressed="false">战报</button>
             <button id="btn-skip" class="ctrl-pill accent" type="button">跳过 ⏭</button>
@@ -281,15 +139,14 @@
 
           <div id="stage-banner" class="stage-banner"></div>
 
-          <!-- 左侧攻方团团 -->
-          <div id="fighter-left" class="fighter fighter-left">
+          <!-- 战斗态：左右 3D 斗士容器 -->
+          <div id="fighter-left" class="fighter fighter-left hidden">
             <div id="status-left" class="status-row"></div>
             <div id="shadow-left" class="fighter-shadow"></div>
             <div id="body-left" class="fighter-rig"></div>
           </div>
 
-          <!-- 右侧守方团团 -->
-          <div id="fighter-right" class="fighter fighter-right">
+          <div id="fighter-right" class="fighter fighter-right hidden">
             <div id="status-right" class="status-row"></div>
             <div id="shadow-right" class="fighter-shadow"></div>
             <div id="body-right" class="fighter-rig"></div>
@@ -297,10 +154,10 @@
 
           <div id="fx-layer" class="fx-layer"></div>
 
-          <!-- 可折叠浮层战报字幕（默认隐藏） -->
+          <!-- 战斗态：可折叠战报抽屉（限定在战斗区内） -->
           <div id="battle-log" class="battle-log hidden" aria-live="polite"></div>
 
-          <!-- 胜负结算横幅（半透明浮于胜者欢呼画面之上） -->
+          <!-- 战斗态：精简结算横幅（仅浮于战斗区底部，右侧面板始终可自由操作） -->
           <div id="battle-result" class="battle-result hidden">
             <div class="result-card">
               <div class="result-copy">
@@ -308,20 +165,199 @@
                 <div id="result-detail"></div>
               </div>
               <div class="battle-actions">
-                <button id="btn-replay-practice" class="arcade-btn cyan small hidden" type="button">↻ 再播一次</button>
-                <button id="btn-close-battle" class="arcade-btn gold small" type="button">返回大厅</button>
+                <button id="btn-replay-practice" class="arcade-btn cyan mini hidden" type="button">↻ 重播</button>
+                <button id="btn-close-battle" class="arcade-btn gold mini" type="button">回到待机</button>
               </div>
             </div>
           </div>
         </div>
-      </div>
-    </div>
+      </section>
 
-    <!-- ==================== 界面 4：商业肉鸽三选一领悟 ==================== -->
+      <!-- 右侧：常驻多页签功能中心（战斗中可随时切背包、武库、战报、踢馆、乐斗、试招） -->
+      <aside id="panel-pane" class="panel-pane" aria-label="功能与管理面板">
+        <!-- 顶部功能导航页签 -->
+        <nav class="deck-tabs" role="tablist" aria-label="功能切换">
+          <!-- 未登录专属页签 -->
+          <button id="tab-login" class="deck-tab active guest-only" type="button" role="tab">
+            <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 12c4.42 0 8 2.24 8 5v3H4v-3c0-2.76 3.58-5 8-5z"/></svg>
+            <span>进服冒险</span>
+          </button>
+
+          <!-- 登录后核心玩法页签 -->
+          <button id="tab-pve" class="deck-tab auth-only hidden" type="button" role="tab">
+            <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 4 6v6c0 5.25 3.4 10.15 8 11.5 4.6-1.35 8-6.25 8-11.5V6l-8-4zm0 4.2L17 8.7v3.3c0 3.7-2.2 7.2-5 8.4-2.8-1.2-5-4.7-5-8.4V8.7l5-2.5z"/></svg>
+            <span>踢馆</span>
+          </button>
+          <button id="tab-pvp" class="deck-tab auth-only hidden" type="button" role="tab">
+            <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6.92 5H5l9 9 1-.94m4.96 6.06-.84.84a1 1 0 0 1-1.41 0l-3.12-3.12-2.68 2.66-1.41-1.41 1.42-1.42L3 7.75V3h4.75l8.92 8.92 1.42-1.42 1.41 1.41-2.67 2.67 3.12 3.12c.4.4.4 1.03 0 1.42M14.2 10.7 19 5.9V3h-2.9l-4.8 4.8 1.41 1.41 1.49 1.49M5 17.59 6.41 19l3.18-3.18-1.41-1.41L5 17.59z"/></svg>
+            <span>乐斗</span>
+          </button>
+          <button id="tab-bag" class="deck-tab auth-only hidden" type="button" role="tab">
+            <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18 6h-2a4 4 0 0 0-8 0H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zm-6-2a2 2 0 0 1 2 2h-4a2 2 0 0 1 2-2zm4 10H8v-2h8v2z"/></svg>
+            <span>背包</span>
+          </button>
+          <button id="tab-arsenal" class="deck-tab auth-only hidden" type="button" role="tab">
+            <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 9.5 8.5 3 9.3l5 4.3L6.5 20 12 16.6 17.5 20 16 13.6l5-4.3-6.5-.8z"/></svg>
+            <span>武库</span>
+            <span id="arsenal-count" class="count-pill">0</span>
+          </button>
+          <button id="tab-records" class="deck-tab auth-only hidden" type="button" role="tab">
+            <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-2 14H7v-2h10v2zm0-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
+            <span>战报</span>
+            <span id="revenge-dot" class="red-dot hidden">0</span>
+          </button>
+
+          <!-- 通用：道场试招（未登录与登录后随时可试招或进3D展厅） -->
+          <button id="tab-training" class="deck-tab" type="button" role="tab">
+            <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="4.6" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
+            <span>试招</span>
+          </button>
+
+          <!-- 未登录：图鉴/角色档案预览（让未登录时也能多页签切换体验） -->
+          <button id="tab-guide" class="deck-tab guest-only" type="button" role="tab">
+            <svg class="tab-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zm4 2v2h8V7H8zm0 4v2h8v-2H8zm0 4v2h5v-2H8z"/></svg>
+            <span>图鉴</span>
+          </button>
+        </nav>
+
+        <!-- ==================== 各功能面板内容 ==================== -->
+
+        <!-- 面板 0：未登录进服表单（常驻嵌入右侧，边看左侧打架边填账号） -->
+        <div id="panel-login" class="deck-panel">
+          <div class="panel-bar">
+            <span class="panel-title">街头通行证 · 登录即开打</span>
+            <span class="panel-meta">首次登录自动创角</span>
+          </div>
+          <div class="panel-scroll">
+            <form id="login-form" class="login-inline">
+              <div class="login-hero-badge">
+                <img src="./tuantuan/portrait.png" alt="小象团团" />
+                <div>
+                  <strong>小象团团 · 均衡型斗士</strong>
+                  <span>生命 100 · 力 10 · 敏 10 · 速 10 · 赠初始武器</span>
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="input-account">试玩账号</label>
+                  <input id="input-account" value="player_001" maxlength="64" required autocomplete="username" />
+                </div>
+                <div class="field">
+                  <label for="input-name">角色昵称</label>
+                  <input id="input-name" value="团团" maxlength="64" />
+                </div>
+                <div class="field field-wide">
+                  <label for="input-ws">游戏服 WebSocket 地址</label>
+                  <input id="input-ws" type="url" required />
+                </div>
+              </div>
+              <button id="btn-login" class="arcade-btn gold login-submit" type="submit">
+                <span>⚔ 登录并解锁背包、踢馆与乐斗</span>
+              </button>
+              <p class="login-hint">请使用独立试玩账号，勿填写真实密码。未登录也可先点左侧「友谊试玩」或切「试招」直接体验。</p>
+            </form>
+          </div>
+        </div>
+
+        <!-- 面板 1：街头踢馆 (PVE) -->
+        <div id="panel-pve" class="deck-panel hidden">
+          <div class="panel-bar">
+            <span class="panel-title">都市十霸 · 街头踢馆</span>
+            <span class="panel-meta">⚡ -10 体力 · 升级回满</span>
+          </div>
+          <div id="stage-list" class="card-grid"></div>
+        </div>
+
+        <!-- 面板 2：异步乐斗 (PvP) -->
+        <div id="panel-pvp" class="deck-panel hidden">
+          <div class="panel-bar">
+            <span class="panel-title">同级天台切磋（离线镜像）</span>
+            <button id="btn-pvp-refresh" class="mini-action" type="button">🔄 换一批</button>
+          </div>
+          <div id="pvp-list" class="card-grid"></div>
+        </div>
+
+        <!-- 面板 3：我的背包与斗士属性（战斗时随时可切入查看！） -->
+        <div id="panel-bag" class="deck-panel hidden">
+          <div class="panel-bar">
+            <span class="panel-title">我的背包与斗士面板</span>
+            <button id="btn-items" class="mini-action" type="button">🔄 刷新背包</button>
+          </div>
+          <div class="panel-scroll bag-layout">
+            <div class="section-label">物品背包</div>
+            <div id="item-list" class="bag-grid" aria-live="polite"></div>
+
+            <div class="section-label">斗士实时属性</div>
+            <div id="stat-grid" class="stat-grid"></div>
+
+            <div class="section-label">已装备武库缩略</div>
+            <div id="bag-loadout" class="loadout-strip"></div>
+          </div>
+        </div>
+
+        <!-- 面板 4：武库图鉴（武器与技能详情） -->
+        <div id="panel-arsenal" class="deck-panel hidden">
+          <div class="panel-bar">
+            <span class="panel-title">已领悟武器与绝招</span>
+            <span id="arsenal-summary" class="panel-meta"></span>
+          </div>
+          <div id="arsenal-list" class="arsenal-grid"></div>
+        </div>
+
+        <!-- 面板 5：战报与复仇 -->
+        <div id="panel-records" class="deck-panel hidden">
+          <div class="panel-bar">
+            <span class="panel-title">最近 30 场战报 · 24h 内 -5 体力复仇</span>
+            <button id="btn-rec-refresh" class="mini-action" type="button">🔄 刷新</button>
+          </div>
+          <div id="record-list" class="record-stack"></div>
+        </div>
+
+        <!-- 面板 6：道场试招（15 件趣味道具演示，点选直接在左侧舞台出招） -->
+        <div id="panel-training" class="deck-panel hidden">
+          <div class="panel-bar">
+            <span class="panel-title">道场试招 · 15 件趣味道具</span>
+            <a id="link-tuantuan" class="mini-link" href="./tuantuan/index.html" target="_blank" rel="noopener">3D 动作展厅 ↗</a>
+          </div>
+          <div class="panel-scroll training-layout">
+            <div class="training-preview">
+              <div id="training-icon" class="training-icon-pedestal"></div>
+              <div class="training-meta">
+                <div class="training-name-line">
+                  <strong id="training-weapon-name">尖叫鸡</strong>
+                  <span id="training-weapon-tag" class="training-weapon-tag">武器 · 重型</span>
+                </div>
+                <p id="practice-desc" class="training-desc">挑一件顺手家伙，在左侧天台看团团现场演示出手与特效。</p>
+              </div>
+              <button id="btn-drill" class="arcade-btn gold mini" type="button">▶ 立即试招</button>
+            </div>
+
+            <select id="practice-prop" aria-label="选择单件道具试招">
+              <optgroup label="单件道具试招"></optgroup>
+            </select>
+            <div id="training-chips" class="training-chips" aria-label="快捷道具栏"></div>
+          </div>
+        </div>
+
+        <!-- 面板 7：未登录街头图鉴（展示 10 关霸主预览） -->
+        <div id="panel-guide" class="deck-panel hidden">
+          <div class="panel-bar">
+            <span class="panel-title">街头十霸 · 关卡预览</span>
+            <span class="panel-meta">登录后逐关解锁</span>
+          </div>
+          <div id="guide-list" class="card-grid"></div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- ==================== 升级三选一盲盒弹窗（支持暂收起去查背包/武库） ==================== -->
     <div id="upgrade-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="升级三选一">
       <div class="upgrade-window">
         <div class="upgrade-header">
-          <h2>升级领悟 · 随机三选一</h2>
+          <div class="upgrade-title-bar">
+            <h2>升级领悟 · 随机三选一</h2>
+            <button id="btn-close-upgrade" class="sheet-close" type="button" title="稍后选择（可先去查看背包和武库）" aria-label="稍后选择">✕</button>
+          </div>
           <div id="upgrade-sub" class="upgrade-sub"></div>
         </div>
         <div id="upgrade-cards" class="upgrade-cards"></div>

@@ -25,19 +25,22 @@ const server = createServer(async (req, res) => {
 
 // Layout is always landscape. A portrait phone sees the same cabinet rotated
 // by 90 degrees, so verify touch targets in physical viewport coordinates.
-async function checkLayout(page, controls, battle = false) {
-  const issues = await page.evaluate(({controls, battle}) => {
+async function checkLayout(page, controls) {
+  const issues = await page.evaluate((controls) => {
     const errors = [];
     const wide = Math.max(innerWidth, innerHeight), short = Math.min(innerWidth, innerHeight);
     const root = document.scrollingElement;
     if (root.scrollWidth > innerWidth + 1 || root.scrollHeight > innerHeight + 1) {
       errors.push(`page scrolls to ${root.scrollWidth}×${root.scrollHeight}`);
     }
-    for (const selector of battle ? ["#cabinet", ".battle-window", "#battle-stage"] : ["#cabinet"]) {
-      const el = document.querySelector(selector);
-      if (Math.abs(el.clientWidth - wide) > 1 || Math.abs(el.clientHeight - short) > 1) {
-        errors.push(`${selector} has logical size ${el.clientWidth}×${el.clientHeight}`);
-      }
+    const cabinet = document.querySelector("#cabinet");
+    if (Math.abs(cabinet.clientWidth - wide) > 1 || Math.abs(cabinet.clientHeight - short) > 1) {
+      errors.push(`#cabinet has logical size ${cabinet.clientWidth}×${cabinet.clientHeight}`);
+    }
+    const arena = document.querySelector("#arena-pane");
+    const panel = document.querySelector("#panel-pane");
+    if (!arena || !panel || arena.clientWidth < 120 || panel.clientWidth < 120) {
+      errors.push(`split panes invalid: arena=${arena?.clientWidth} panel=${panel?.clientWidth}`);
     }
     for (const selector of controls) {
       const el = document.querySelector(selector);
@@ -50,8 +53,8 @@ async function checkLayout(page, controls, battle = false) {
       }
     }
     return errors;
-  }, {controls, battle});
-  assert.deepEqual(issues, [], `Arcade layout at ${JSON.stringify(page.viewportSize())}: ${issues.join(", ")}`);
+  }, controls);
+  assert.deepEqual(issues, [], `Unified split layout at ${JSON.stringify(page.viewportSize())}: ${issues.join(", ")}`);
 }
 
 const browser = await chromium.launch({
@@ -140,17 +143,11 @@ try {
   await page.goto(url);
   await page.click(".companion-art:enabled");
   await page.click(".companion-rival:enabled");
-  assert.equal(await page.locator("#screen-login [data-species]").count(), 0);
-  const menu = ["#btn-practice", "#btn-training", "#btn-adventure"];
-  const playback = ["#btn-speed", "#btn-log", "#btn-skip"];
-  const result = ["#btn-replay-practice", "#btn-close-battle"];
-  await checkLayout(page, menu);
-  assert.equal(await page.isVisible("#login-form"), false);
-  await page.click("#btn-adventure");
+  const standbyControls = ["#btn-practice", "#tab-login", "#tab-training", "#tab-guide", "#input-account", "#btn-login"];
+  const playback = ["#btn-speed", "#btn-log", "#btn-skip", "#tab-login", "#tab-training", "#tab-guide"];
+  const result = ["#btn-replay-practice", "#btn-close-battle", "#tab-login", "#tab-training"];
+  await checkLayout(page, standbyControls);
   await page.fill("#input-account", "keep-me");
-  await checkLayout(page, ["#input-account", "#btn-login", "#btn-exit-login"]);
-  await page.click("#btn-exit-login");
-  await page.waitForSelector("#login-form", {state:"hidden"});
   await page.evaluate(async () => {
     const {Actor} = await import("./tuantuan/actor.js");
     const {PropRig} = await import("./tuantuan/prop_motion.js");
@@ -211,15 +208,23 @@ try {
   await page.waitForSelector("#body-right canvas");
   assert.equal(await page.locator(".fighter-rig canvas").count(), 2);
   assert.equal(await page.locator(".log-line").count(), 0);
-  await checkLayout(page, playback, true);
+  await checkLayout(page, playback);
   assert.equal(await page.isVisible("#battle-log"), false);
+  // While the battle is actively playing on the left, switch functional tabs on the right freely!
+  await page.click("#tab-guide");
+  await page.waitForSelector("#panel-guide:not(.hidden)");
+  await page.click("#tab-training");
+  await page.waitForSelector("#panel-training:not(.hidden)");
+  await page.click("#tab-login");
+  await page.waitForSelector("#panel-login:not(.hidden)");
+  assert.equal(await page.inputValue("#input-account"), "keep-me");
   await page.click("#btn-speed");
   await page.click("#btn-log");
   await page.waitForSelector("#battle-log .log-line");
   await page.click("#btn-log");
   await page.waitForSelector("#battle-log", {state:"hidden"});
   await page.waitForSelector("#battle-result:not(.hidden)");
-  await checkLayout(page, result, true);
+  await checkLayout(page, result);
   const frames = await page.evaluate(() => window.battleFrames);
   assert.deepEqual(frames.scarves, {"body-left":"Y05", "body-right":"G03"});
   assert.equal(frames.logBeforeFirstContact, 0);
@@ -244,25 +249,25 @@ try {
   assert.equal(await page.textContent("#hp-txt-left"), "69 / 100");
   assert.equal(await page.textContent("#hp-txt-right"), "0 / 100");
   await page.setViewportSize({width:660, height:320});
-  await checkLayout(page, result, true);
+  await checkLayout(page, result);
   await page.click("#btn-replay-practice");
   await page.waitForSelector("#body-right canvas");
-  await checkLayout(page, playback, true);
+  await checkLayout(page, playback);
   await page.setViewportSize({width:320, height:660});
-  await checkLayout(page, playback, true);
+  await checkLayout(page, playback);
   await page.click("#btn-skip");
   await page.waitForSelector("#battle-result:not(.hidden)");
-  await checkLayout(page, result, true);
+  await checkLayout(page, result);
   assert.deepEqual(await page.locator(".log-line").allTextContents(), log);
   assert.equal(await page.locator("#hp-bar-right").evaluate(el => el.style.width), "0%");
-  assert.equal(await page.locator(".battle-window").evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  assert.equal(await page.locator("#arena-pane").evaluate(el => el.scrollWidth <= el.clientWidth), true);
   await page.click("#btn-close-battle");
   assert.equal(await page.locator(".fighter-rig canvas, #fx-layer > *").count(), 0);
   assert.equal(await page.inputValue("#input-account"), "keep-me");
-  await checkLayout(page, menu);
-  // Standalone prop audition can also be skipped while a mesh is in flight.
-  await page.click("#btn-training");
-  await page.waitForSelector("#training-panel");
+  await checkLayout(page, standbyControls);
+  // Standalone prop audition from right panel plays live inside left arena.
+  await page.click("#tab-training");
+  await page.waitForSelector("#panel-training:not(.hidden)");
   await checkLayout(page, ["#practice-prop", "#btn-drill", "#link-tuantuan"]);
   assert.equal(await page.locator("#practice-prop optgroup option").count(), 15);
   await page.selectOption("#practice-prop", "1015");
@@ -283,7 +288,7 @@ try {
   await page.setViewportSize({width:660, height:320});
   await page.route("**/tuantuan.glb", route => route.fulfill({contentType:"model/gltf-binary", body:"invalid"}));
   await page.goto(url);
-  await checkLayout(page, menu);
+  await checkLayout(page, standbyControls);
   await page.click("#btn-practice");
   for (const [side, file] of [["left","portrait.png"],["right","rival.png"]]) {
     const portrait = page.locator(`#body-${side} img.tuantuan-img`);

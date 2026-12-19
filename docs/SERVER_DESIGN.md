@@ -1325,3 +1325,9 @@ Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，新增�
 ### 团团胜利转鼻子庆祝演出
 
 **2026-12-18 · H5 角色演出。** 在 [actor.js](../tools/web_client/tuantuan/actor.js) 为 `Victory` 动作加入 360° 象鼻挥转与逐节弹性甩尾、节拍摇耳效果，同步作用于战斗胜利、动作预览和主页点击打招呼；[fighter.js](../tools/web_client/tuantuan/fighter.js) 在胜利结算展示期间持续循环转鼻（不再定格），[bursts.js](../tools/web_client/tuantuan/bursts.js) 与 [battle_director.js](../tools/web_client/battle_director.js) 从旋转鼻尖释放金色星星彩光。Chrome Playwright 回归新增鼻尖圆周轨迹断言并通过，同步发布至 ECS 并核对线上全部 33 个 H5 文件一致。
+
+### 单一主界面常驻战区与边打边管架构
+
+**2026-12-19 · H5 主界面重构。** 移除会阻断全屏操作并锁死底层的战斗弹窗，将 [index.html](../tools/web_client/index.html)、[style.css](../tools/web_client/style.css)、[lobby.css](../tools/web_client/lobby.css)、[stage.css](../tools/web_client/tuantuan/stage.css) 与 [app.js](../tools/web_client/app.js) 整合为**单一横版主界面**：顶部常驻角色名片与体力/金币/三选一资源条，左侧 54% 为常驻天台战斗显示区（待机与战斗无缝就地切换，结算与折叠战报限定在舞台内），右侧 46% 为常驻多页签功能中心（未登录支持进服冒险/试招/图鉴，登录后支持踢馆/乐斗/独立**背包与属性**/武库/战报/试招）。拆分异步请求与播放态，战斗演出中可自由切换查看和刷新背包、武库、战报与对手，升级三选一亦支持暂收起先核对武库。协议、游戏服和数据库均无改动。
+
+[tests/test_tuantuan.mjs](../tests/test_tuantuan.mjs) 新增战斗进行中切换右侧功能页签并校验左右双区并存的断言，覆盖 `1280×720`、`660×320` 与 `320×660` 竖屏旋转，Chrome 回归全绿；完成桌面与移动端「左打架 + 右看背包/武库/战报」实机截图核对并同步发布至阿里云 ECS。
