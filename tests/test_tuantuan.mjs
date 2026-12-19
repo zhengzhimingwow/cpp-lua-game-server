@@ -37,10 +37,12 @@ async function checkLayout(page, controls) {
     if (Math.abs(cabinet.clientWidth - wide) > 1 || Math.abs(cabinet.clientHeight - short) > 1) {
       errors.push(`#cabinet has logical size ${cabinet.clientWidth}×${cabinet.clientHeight}`);
     }
-    const arena = document.querySelector("#arena-pane");
-    const panel = document.querySelector("#panel-pane");
-    if (!arena || !panel || arena.clientWidth < 120 || panel.clientWidth < 120) {
-      errors.push(`split panes invalid: arena=${arena?.clientWidth} panel=${panel?.clientWidth}`);
+    const world = document.querySelector("#world-stage");
+    const stage = document.querySelector("#battle-stage");
+    if (!world || !stage ||
+        Math.abs(world.clientWidth - wide) > 1 || Math.abs(world.clientHeight - short) > 1 ||
+        Math.abs(stage.clientWidth - wide) > 1 || Math.abs(stage.clientHeight - short) > 1) {
+      errors.push(`fullscreen battle stage invalid: world=${world?.clientWidth}×${world?.clientHeight} stage=${stage?.clientWidth}×${stage?.clientHeight}`);
     }
     for (const selector of controls) {
       const el = document.querySelector(selector);
@@ -54,7 +56,7 @@ async function checkLayout(page, controls) {
     }
     return errors;
   }, controls);
-  assert.deepEqual(issues, [], `Unified split layout at ${JSON.stringify(page.viewportSize())}: ${issues.join(", ")}`);
+  assert.deepEqual(issues, [], `Fullscreen overlay layout at ${JSON.stringify(page.viewportSize())}: ${issues.join(", ")}`);
 }
 
 const browser = await chromium.launch({
@@ -143,11 +145,17 @@ try {
   await page.goto(url);
   await page.click(".companion-art:enabled");
   await page.click(".companion-rival:enabled");
-  const standbyControls = ["#btn-practice", "#tab-login", "#tab-training", "#tab-guide", "#input-account", "#btn-login"];
-  const playback = ["#btn-speed", "#btn-log", "#btn-skip", "#tab-login", "#tab-training", "#tab-guide"];
-  const result = ["#btn-replay-practice", "#btn-close-battle", "#tab-login", "#tab-training"];
+  const standbyControls = ["#topbar-guest", "#btn-mute", "#nav-training", "#nav-guide", "#btn-practice", "#btn-adventure"];
+  const playback = ["#btn-speed", "#btn-log", "#btn-skip", "#nav-training", "#nav-guide", "#btn-adventure"];
+  const result = ["#btn-replay-practice", "#btn-close-battle", "#nav-training", "#nav-guide", "#btn-adventure"];
   await checkLayout(page, standbyControls);
+  // Open login sub-window over the live rooftop stage and retain input after closing.
+  await page.click("#btn-adventure");
+  await page.waitForSelector("#sub-overlay:not(.hidden) #panel-login:not(.hidden)");
+  await checkLayout(page, ["#input-account", "#btn-login", "#btn-close-drawer", "#nav-training", "#nav-guide"]);
   await page.fill("#input-account", "keep-me");
+  await page.click("#btn-close-drawer");
+  await page.waitForSelector("#sub-overlay", {state:"hidden"});
   await page.evaluate(async () => {
     const {Actor} = await import("./tuantuan/actor.js");
     const {PropRig} = await import("./tuantuan/prop_motion.js");
@@ -210,14 +218,17 @@ try {
   assert.equal(await page.locator(".log-line").count(), 0);
   await checkLayout(page, playback);
   assert.equal(await page.isVisible("#battle-log"), false);
-  // While the battle is actively playing on the left, switch functional tabs on the right freely!
-  await page.click("#tab-guide");
-  await page.waitForSelector("#panel-guide:not(.hidden)");
-  await page.click("#tab-training");
+  // While the battle runs full-screen in the background, pop open sub-windows over it and switch freely!
+  await page.click("#nav-guide");
+  await page.waitForSelector("#sub-overlay:not(.hidden) #panel-guide:not(.hidden)");
+  await checkLayout(page, ["#btn-close-drawer", "#nav-training", "#nav-guide", "#btn-adventure"]);
+  await page.click("#nav-training");
   await page.waitForSelector("#panel-training:not(.hidden)");
-  await page.click("#tab-login");
+  await page.click("#btn-adventure");
   await page.waitForSelector("#panel-login:not(.hidden)");
   assert.equal(await page.inputValue("#input-account"), "keep-me");
+  await page.click("#btn-close-drawer");
+  await page.waitForSelector("#sub-overlay", {state:"hidden"});
   await page.click("#btn-speed");
   await page.click("#btn-log");
   await page.waitForSelector("#battle-log .log-line");
@@ -260,18 +271,18 @@ try {
   await checkLayout(page, result);
   assert.deepEqual(await page.locator(".log-line").allTextContents(), log);
   assert.equal(await page.locator("#hp-bar-right").evaluate(el => el.style.width), "0%");
-  assert.equal(await page.locator("#arena-pane").evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  assert.equal(await page.locator("#world-stage").evaluate(el => el.scrollWidth <= el.clientWidth), true);
   await page.click("#btn-close-battle");
   assert.equal(await page.locator(".fighter-rig canvas, #fx-layer > *").count(), 0);
-  assert.equal(await page.inputValue("#input-account"), "keep-me");
   await checkLayout(page, standbyControls);
-  // Standalone prop audition from right panel plays live inside left arena.
-  await page.click("#tab-training");
-  await page.waitForSelector("#panel-training:not(.hidden)");
-  await checkLayout(page, ["#practice-prop", "#btn-drill", "#link-tuantuan"]);
+  // Standalone prop audition from overlaid Training sub-window auto-closes overlay and plays full-screen.
+  await page.click("#nav-training");
+  await page.waitForSelector("#sub-overlay:not(.hidden) #panel-training:not(.hidden)");
+  await checkLayout(page, ["#practice-prop", "#btn-drill", "#link-tuantuan", "#btn-close-drawer"]);
   assert.equal(await page.locator("#practice-prop optgroup option").count(), 15);
   await page.selectOption("#practice-prop", "1015");
   await page.click("#btn-drill");
+  await page.waitForSelector("#sub-overlay", {state:"hidden"});
   await page.waitForFunction(() => {
     const r = document.querySelector("#fx-layer canvas.proj-fx")?.getBoundingClientRect();
     return r && r.x + r.width/2 > 0 && r.x + r.width/2 < innerWidth &&

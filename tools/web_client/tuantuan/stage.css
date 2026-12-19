@@ -1,5 +1,5 @@
 /* ============================================================================
- * 《小象团团 · 街头乐斗》嵌入式常驻天台战斗舞台（按舞台容器等比缩放）
+ * 《小象团团 · 街头乐斗》100% 全屏日落天台主战斗舞台（待机与实战无缝原位演出）
  * ============================================================================ */
 
 .battle-stage {
@@ -9,7 +9,7 @@
   overflow: hidden;
   container-type: size;
   background:
-    linear-gradient(180deg, rgba(12, 14, 34, 0.3) 0%, transparent 25%, transparent 72%, rgba(14, 10, 24, 0.45) 100%),
+    linear-gradient(180deg, rgba(10, 12, 30, 0.34) 0%, transparent 22%, transparent 72%, rgba(10, 8, 22, 0.42) 100%),
     url("./rooftop.webp") center 58% / cover no-repeat;
 }
 
@@ -17,12 +17,12 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: radial-gradient(circle at 50% 55%, rgba(28, 16, 56, 0.35), rgba(10, 8, 28, 0.72));
+  background: radial-gradient(circle at 50% 55%, rgba(28, 16, 56, 0.32), rgba(10, 8, 28, 0.7));
   pointer-events: none;
   z-index: 4;
 }
 
-/* ==================== 待机态（同一天台舞台，双 3D 团团随时待命） ==================== */
+/* ==================== 待机态（全屏天台，双 3D 团团原位互动） ==================== */
 .arena-standby {
   position: absolute;
   inset: 0;
@@ -31,10 +31,10 @@
 
 .standby-banner {
   position: absolute;
-  top: clamp(8px, 3.6cqh, 24px);
+  top: clamp(10px, 3.6cqh, 28px);
   left: 50%;
   transform: translateX(-50%);
-  width: 88%;
+  width: min(56cqw, 480px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -44,24 +44,25 @@
 
 .standby-logo {
   display: block;
-  height: clamp(58px, 24cqh, 152px);
+  height: clamp(66px, 24cqh, 174px);
   width: auto;
-  max-width: 88%;
+  max-width: 100%;
   object-fit: contain;
-  filter: drop-shadow(0 5px 0 rgba(22, 27, 51, 0.85)) drop-shadow(0 10px 22px rgba(255, 118, 28, 0.45));
+  filter: drop-shadow(0 5px 0 rgba(22, 27, 51, 0.88)) drop-shadow(0 12px 26px rgba(255, 118, 28, 0.48));
   animation: logoFloat 3.6s ease-in-out infinite;
 }
 
 .standby-status {
+  margin-top: clamp(4px, 1cqh, 10px);
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: clamp(5px, 1.2cqh, 9px) clamp(12px, 2.2cqw, 18px);
+  padding: clamp(5px, 1.1cqh, 9px) clamp(12px, 1.8cqw, 18px);
   border-radius: 999px;
-  background: rgba(15, 20, 44, 0.84);
-  border: 2px solid var(--rim-gold);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(6px);
+  background: rgba(14, 19, 44, 0.78);
+  border: 1.8px solid var(--rim-gold);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(8px);
   white-space: nowrap;
 }
 .standby-chip {
@@ -69,11 +70,11 @@
   border-radius: 999px;
   background: var(--gold);
   color: #361800;
-  font-size: clamp(10px, 1.7cqw, 12px);
+  font-size: clamp(9px, 0.95cqw, 12px);
   font-weight: 900;
 }
 .standby-status strong {
-  font-size: clamp(11px, 2cqw, 15px);
+  font-size: clamp(11px, 1.2cqw, 15px);
   color: var(--cream);
   font-weight: 900;
 }
@@ -85,9 +86,9 @@
 }
 
 .companion-btn {
-  --actor-size: clamp(118px, min(52cqh, 46cqw), 315px);
+  --actor-size: clamp(148px, min(58cqh, 34cqw), 390px);
   position: absolute;
-  bottom: calc(18cqh - var(--actor-size) * 0.205);
+  bottom: calc(20cqh - var(--actor-size) * 0.205);
   width: var(--actor-size);
   height: var(--actor-size);
   pointer-events: auto;
@@ -96,8 +97,8 @@
 }
 .companion-btn:disabled { opacity: 1; cursor: default; }
 .companion-btn:hover:not(:disabled) { transform: scale(1.03); }
-.companion-art { left: calc(25cqw - var(--actor-size) * 0.5); }
-.companion-rival { right: calc(25cqw - var(--actor-size) * 0.5); }
+.companion-art { left: calc(30cqw - var(--actor-size) * 0.5); }
+.companion-rival { right: calc(30cqw - var(--actor-size) * 0.5); }
 
 .companion-btn::before {
   content: "";
@@ -121,40 +122,30 @@
 }
 .companion-rival img { transform: scaleX(-1); }
 
-.standby-dock {
-  position: absolute;
-  left: 50%;
-  bottom: clamp(8px, 3.2cqh, 22px);
-  transform: translateX(-50%);
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  gap: clamp(8px, 1.8cqw, 14px);
-}
-
-/* ==================== 战斗态：嵌入式格斗双血条 HUD ==================== */
+/* ==================== 战斗态：居中悬浮双血条 HUD（避开顶角悬浮铭牌与货币条） ==================== */
 .hud-row {
   position: absolute;
-  top: clamp(6px, 2.2cqh, 16px);
-  left: clamp(8px, 2cqw, 16px);
-  right: clamp(8px, 2cqw, 16px);
+  top: clamp(40px, 8.8cqh, 64px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(82cqw, 840px);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  gap: clamp(6px, 1.6cqw, 14px);
+  gap: clamp(8px, 1.4cqw, 18px);
   align-items: center;
   z-index: 12;
   pointer-events: none;
 }
 
-.hud-side { display: flex; align-items: center; gap: clamp(4px, 1.1cqw, 9px); min-width: 0; }
+.hud-side { display: flex; align-items: center; gap: clamp(6px, 0.85cqw, 11px); min-width: 0; }
 
 .hud-avatar {
-  width: clamp(28px, min(8.6cqh, 7.6cqw), 48px);
-  height: clamp(28px, min(8.6cqh, 7.6cqw), 48px);
+  width: clamp(28px, min(7.6cqh, 4.4cqw), 50px);
+  height: clamp(28px, min(7.6cqh, 4.4cqw), 50px);
   flex-shrink: 0;
   border-radius: 50%;
   border: 2px solid var(--ink);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5);
   overflow: hidden;
   padding: 2px;
 }
@@ -169,12 +160,12 @@
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  gap: 4px;
+  gap: 6px;
   margin-bottom: 3px;
-  font-size: clamp(10px, 2cqw, 14px);
+  font-size: clamp(10px, 1.25cqw, 15px);
   font-weight: 900;
   color: #fff;
-  text-shadow: 0 2px 0 var(--ink), 0 0 6px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 2px 0 var(--ink), 0 0 8px rgba(0, 0, 0, 0.65);
   white-space: nowrap;
 }
 .hud-side.right .hud-name { flex-direction: row-reverse; }
@@ -183,8 +174,8 @@
 
 .hp-outer {
   position: relative;
-  height: clamp(10px, 2.7cqh, 18px);
-  background: rgba(16, 18, 36, 0.85);
+  height: clamp(10px, 2.3cqh, 18px);
+  background: rgba(14, 18, 36, 0.86);
   border: 2px solid var(--ink);
   border-radius: 5px;
   transform: skewX(-12deg);
@@ -208,63 +199,68 @@
 
 .hud-center { display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .vs-badge {
-  font-size: clamp(14px, min(4.8cqh, 3.8cqw), 26px);
+  font-size: clamp(15px, min(4.2cqh, 2.5cqw), 28px);
   font-weight: 900;
   font-style: italic;
   line-height: 0.95;
   color: var(--gold);
-  text-shadow: 0 2px 0 var(--ink), 0 0 12px rgba(255, 110, 30, 0.75);
+  text-shadow: 0 2px 0 var(--ink), 0 0 14px rgba(255, 110, 30, 0.8);
 }
 .round-tag {
-  padding: 1px clamp(6px, 1.4cqw, 12px);
+  padding: 1px clamp(7px, 1cqw, 12px);
   border-radius: 999px;
-  background: rgba(16, 20, 44, 0.88);
-  border: 1.8px solid var(--gold);
+  background: rgba(14, 18, 42, 0.88);
+  border: 1.6px solid var(--gold);
   color: var(--gold-hi);
-  font-size: clamp(9px, 1.7cqw, 12px);
+  font-size: clamp(9px, 1cqw, 12px);
   font-weight: 900;
   white-space: nowrap;
 }
 
-/* ==================== 战中悬浮控制条 ==================== */
+/* ==================== 战中精简悬浮控制（倍速 / 战报 / 跳过） ==================== */
 .battle-controls {
   position: absolute;
-  top: clamp(44px, 15cqh, 80px);
-  right: clamp(8px, 2cqw, 16px);
+  top: clamp(74px, 16.5cqh, 118px);
+  right: clamp(10px, 1.8cqw, 22px);
   z-index: 16;
   display: flex;
   align-items: center;
-  gap: clamp(4px, 1cqw, 7px);
+  gap: clamp(5px, 0.7cqw, 9px);
 }
 
 .ctrl-pill {
-  height: clamp(23px, 5.4cqh, 32px);
-  padding: 0 clamp(8px, 1.6cqw, 12px);
+  height: clamp(23px, 4.8cqh, 33px);
+  padding: 0 clamp(8px, 1.1cqw, 13px);
   border-radius: 999px;
-  border: 1.8px solid var(--ink);
-  background: rgba(18, 24, 52, 0.88);
+  border: 1.8px solid rgba(255, 224, 130, 0.55);
+  background: rgba(14, 20, 46, 0.84);
+  backdrop-filter: blur(6px);
   color: var(--cream);
-  font-size: clamp(9px, 1.7cqw, 12px);
+  font-size: clamp(9px, 1cqw, 12px);
   font-weight: 900;
-  box-shadow: 0 2px 0 rgba(10, 14, 30, 0.75);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
   white-space: nowrap;
 }
 .ctrl-pill:hover:not(:disabled) { filter: brightness(1.16); transform: translateY(-1px); }
-.ctrl-pill[aria-pressed="true"] { background: var(--cyan); color: #05253c; }
-.ctrl-pill.accent { background: linear-gradient(180deg, #ffdd57, #ff8f14); color: #361800; }
+.ctrl-pill[aria-pressed="true"] { background: var(--cyan); color: #05253c; border-color: #fff; }
+.ctrl-pill.accent {
+  background: linear-gradient(180deg, #ffdd57, #ff8f14);
+  border-color: var(--ink);
+  color: #361800;
+}
 
-/* ==================== 3D 双团团战斗站位 ==================== */
+/* ==================== 3D 双团团全屏战斗站位（稳立于底部导航上方） ==================== */
 .fighter {
-  --size: clamp(120px, min(55cqh, 48cqw), 330px);
+  --size: clamp(148px, min(58cqh, 35cqw), 395px);
   position: absolute;
   z-index: 5;
   pointer-events: none;
   width: var(--size);
   height: var(--size);
-  bottom: calc(16cqh - var(--size) * 0.208);
+  bottom: calc(20cqh - var(--size) * 0.208);
 }
-.fighter-left { left: calc(25cqw - var(--size) * 0.5); }
-.fighter-right { right: calc(25cqw - var(--size) * 0.5); }
+.fighter-left { left: calc(30cqw - var(--size) * 0.5); }
+.fighter-right { right: calc(30cqw - var(--size) * 0.5); }
 .fighter-right .fighter-rig { transform: scaleX(-1); }
 
 .fighter-rig { position: relative; height: 100%; }
@@ -291,34 +287,34 @@
   left: 50%;
   transform: translateX(-50%);
   display: flex;
-  gap: 3px;
+  gap: 4px;
   white-space: nowrap;
   z-index: 8;
 }
 .status-pill {
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: 999px;
   background: rgba(14, 18, 40, 0.86);
   border: 1.5px solid var(--gold);
   color: #fff;
-  font-size: clamp(9px, 1.6cqw, 11px);
+  font-size: clamp(9px, 1cqw, 12px);
   font-weight: 900;
 }
 
-/* ==================== 招式特效、飘字、折叠战报与局部结算条 ==================== */
+/* ==================== 招式特效、飘字、折叠战报与底部上方结算条 ==================== */
 .fx-layer { position: absolute; inset: 0; pointer-events: none; z-index: 9; }
 
 .stage-banner {
   position: absolute;
-  top: clamp(50px, 17cqh, 96px);
+  top: clamp(78px, 17cqh, 124px);
   left: 50%;
   transform: translateX(-50%) scale(0.72) skewX(-8deg);
   opacity: 0;
-  padding: clamp(4px, 1cqh, 8px) clamp(12px, 2.8cqw, 22px);
+  padding: clamp(4px, 1cqh, 8px) clamp(14px, 2cqw, 24px);
   border-radius: 9px;
   border: 2px solid var(--ink);
   font-weight: 900;
-  font-size: clamp(11px, 2.4cqw, 18px);
+  font-size: clamp(11px, 1.65cqw, 20px);
   background: linear-gradient(90deg, #ff595e, #ff9f1c);
   color: #fff;
   text-shadow: 0 2px 0 var(--ink);
@@ -331,80 +327,82 @@
 .stage-banner.show { opacity: 1; transform: translateX(-50%) scale(1) skewX(-8deg); }
 .stage-banner.revive { background: linear-gradient(90deg, #16b898, #44e6a2); color: #052e20; text-shadow: none; }
 .stage-banner.crit { background: linear-gradient(90deg, #d90429, #ff8800); }
-.stage-banner.slam { top: auto; bottom: clamp(10px, 3.6cqh, 24px); }
+.stage-banner.slam { top: auto; bottom: clamp(64px, 14cqh, 102px); }
 
 .float-text {
   position: absolute;
   transform: translate(-50%, 0);
   font-weight: 900;
-  font-size: clamp(15px, 3.4cqw, 26px);
+  font-size: clamp(16px, 2.4cqw, 30px);
   text-shadow: 0 2.5px 0 var(--ink), 0 0 10px rgba(0, 0, 0, 0.75);
   animation: floatUp 1.3s ease-out forwards;
   white-space: nowrap;
 }
 .float-text.dmg { color: #ff6b6b; }
-.float-text.crit { color: var(--gold); font-size: clamp(19px, 4.4cqw, 34px); }
-.float-text.miss { color: var(--cyan-hi); font-size: clamp(13px, 2.8cqw, 21px); }
-.float-text.heal { color: #5ef2b3; font-size: clamp(16px, 3.5cqw, 26px); }
-.float-text.poison { color: #9cf578; font-size: clamp(14px, 3cqw, 22px); }
-.float-text.status { color: var(--gold-hi); font-size: clamp(12px, 2.4cqw, 18px); }
+.float-text.crit { color: var(--gold); font-size: clamp(20px, 3cqw, 38px); }
+.float-text.miss { color: var(--cyan-hi); font-size: clamp(14px, 2cqw, 24px); }
+.float-text.heal { color: #5ef2b3; font-size: clamp(17px, 2.4cqw, 28px); }
+.float-text.poison { color: #9cf578; font-size: clamp(15px, 2.1cqw, 24px); }
+.float-text.status { color: var(--gold-hi); font-size: clamp(13px, 1.7cqw, 20px); }
 
 .dust-fx {
   position: absolute;
-  width: 34px;
-  height: 18px;
+  width: 38px;
+  height: 20px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 246, 224, 0.78) 0%, rgba(255, 208, 150, 0) 75%);
+  background: radial-gradient(circle, rgba(255, 246, 224, 0.8) 0%, rgba(255, 208, 150, 0) 75%);
   transform: translate(-50%, 0);
   animation: dustPuff 0.44s ease-out forwards;
 }
 .impact-ring {
   position: absolute;
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   border: 5px solid #fff;
   transform: translate(-50%, -50%);
   animation: impactPop 0.34s ease-out forwards;
 }
-.impact-ring.punch { border-color: var(--gold); width: 56px; height: 56px; }
-.impact-ring.crit { border-color: #ff4d6d; border-width: 7px; width: 86px; height: 86px; }
+.impact-ring.punch { border-color: var(--gold); width: 60px; height: 60px; }
+.impact-ring.crit { border-color: #ff4d6d; border-width: 7px; width: 92px; height: 92px; }
 
 .spark-fx {
   position: absolute;
-  width: 9px;
-  height: 9px;
+  width: 10px;
+  height: 10px;
   border-radius: 2px;
   background: var(--gold);
   border: 1.5px solid var(--ink);
   animation: sparkFly 0.38s ease-out forwards;
 }
-.spark-fx.crit { width: 13px; height: 13px; background: #ff4d6d; }
+.spark-fx.crit { width: 14px; height: 14px; background: #ff4d6d; }
 .draw-glint {
   position: absolute;
-  font-size: 30px;
+  font-size: 32px;
   color: #fff3b0;
   text-shadow: 0 0 12px #ff9f1c;
   animation: glintPop 0.34s ease-out forwards;
 }
-.proj-fx { position: absolute; width: 48px; height: 48px; will-change: left, top, transform; }
+.proj-fx { position: absolute; width: 52px; height: 52px; will-change: left, top, transform; }
 
 .battle-stage.shake-light { animation: stageShakeL 0.18s linear; }
 .battle-stage.shake-heavy { animation: stageShakeH 0.28s linear; }
 
+/* 折叠文字战报与结算条：均精准悬浮于底部主导航栏之上，绝不遮挡底栏 */
 .battle-log {
   position: absolute;
-  left: clamp(8px, 2cqw, 14px);
-  right: clamp(8px, 2cqw, 14px);
-  bottom: clamp(8px, 2.4cqh, 14px);
-  max-height: clamp(84px, 34cqh, 190px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(76cqw, 720px);
+  bottom: clamp(58px, 13cqh, 96px);
+  max-height: clamp(82px, 28cqh, 190px);
   overflow-y: auto;
-  padding: clamp(6px, 1.2cqh, 10px) clamp(8px, 1.8cqw, 12px);
+  padding: clamp(6px, 1.2cqh, 10px) clamp(10px, 1.4cqw, 14px);
   border-radius: 12px;
   background: rgba(13, 17, 38, 0.9);
-  border: 2px solid rgba(255, 219, 102, 0.48);
+  border: 1.8px solid var(--rim-gold);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
-  font-size: clamp(10px, 1.75cqw, 13px);
+  font-size: clamp(10px, 1.05cqw, 13px);
   line-height: 1.5;
   z-index: 18;
   scrollbar-width: thin;
@@ -413,8 +411,8 @@
 .log-line { margin-bottom: 3px; color: #e8eefc; }
 .log-round {
   display: inline-block;
-  padding: 0 4px;
-  margin-right: 4px;
+  padding: 0 5px;
+  margin-right: 5px;
   border-radius: 4px;
   background: rgba(255, 200, 30, 0.22);
   color: var(--gold-hi);
@@ -428,9 +426,10 @@
 
 .battle-result {
   position: absolute;
-  left: clamp(8px, 2cqw, 14px);
-  right: clamp(8px, 2cqw, 14px);
-  bottom: clamp(8px, 2.2cqh, 16px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(82cqw, 680px);
+  bottom: clamp(56px, 12.8cqh, 94px);
   z-index: 22;
 }
 
@@ -438,22 +437,31 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: clamp(8px, 2cqw, 14px);
-  padding: clamp(7px, 1.5cqh, 12px) clamp(10px, 2.2cqw, 16px);
-  border-radius: 13px;
+  gap: clamp(8px, 1.4cqw, 16px);
+  padding: clamp(7px, 1.4cqh, 12px) clamp(12px, 1.8cqw, 18px);
+  border-radius: 14px;
   border: 2px solid var(--gold);
-  background: linear-gradient(110deg, rgba(20, 25, 56, 0.94), rgba(14, 18, 40, 0.96));
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.65);
+  background: linear-gradient(110deg, rgba(20, 25, 56, 0.94), rgba(12, 16, 38, 0.96));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65), 0 0 20px rgba(255, 196, 46, 0.2);
 }
 
 .result-copy { min-width: 0; flex: 1; }
-#result-title { margin: 0 0 2px; font-size: clamp(13px, 2.6cqw, 20px); font-weight: 900; }
+#result-title { margin: 0 0 3px; font-size: clamp(13px, 1.6cqw, 20px); font-weight: 900; }
 #result-title.win { color: var(--gold); }
 #result-title.lose { color: #ff737d; }
-#result-detail { font-size: clamp(10px, 1.7cqw, 12px); color: var(--cream); line-height: 1.4; overflow-wrap: anywhere; }
+#result-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  font-size: clamp(10px, 1.02cqw, 13px);
+  color: var(--cream);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .badge-first {
   display: inline-block;
-  margin-left: 4px;
+  margin-left: 5px;
   padding: 0 5px;
   border-radius: 4px;
   background: #36e6a8;
@@ -461,18 +469,29 @@
   font-size: 10px;
   font-weight: 900;
 }
-.lv-up-line { color: var(--gold-hi); font-weight: 900; margin-top: 2px; }
-.battle-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.lv-up-line { color: var(--gold-hi); font-weight: 900; }
+.battle-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
-@container (max-height: 300px) {
-  .hud-avatar { display: none; }
-  .battle-controls { top: 18cqh; }
+/* ==================== 紧凑横屏微调（660×320 / 竖屏旋转 320×660） ==================== */
+@container (max-height: 400px) {
+  .standby-banner { top: 34px; width: min(50cqw, 300px); }
   .standby-logo { height: 22cqh; }
-  .fighter { bottom: calc(21cqh - var(--size) * 0.208); }
-  .battle-result { bottom: 5px; }
-  .result-card { padding: 4px 8px; gap: 6px; }
+  .standby-status { padding: 3px 10px; }
+  .hud-row { top: 34px; width: min(92cqw, 600px); gap: 8px; }
+  .hud-avatar { width: 24px; height: 24px; }
+  .battle-controls { top: 68px; right: 8px; gap: 4px; }
+  .ctrl-pill { height: 22px; padding: 0 8px; font-size: 9px; }
+  .stage-banner { top: 72px; }
+  .fighter, .companion-btn {
+    --size: clamp(136px, min(55cqh, 34cqw), 220px);
+    --actor-size: clamp(136px, min(55cqh, 34cqw), 220px);
+    bottom: calc(21cqh - var(--size, var(--actor-size)) * 0.208);
+  }
+  .battle-log { width: min(90cqw, 560px); bottom: 50px; max-height: 92px; }
+  .battle-result { width: min(92cqw, 580px); bottom: 48px; }
+  .result-card { padding: 5px 10px; gap: 8px; }
   #result-title { font-size: 12px; margin-bottom: 1px; }
-  #result-detail { font-size: 9px; line-height: 1.25; }
+  #result-detail { gap: 1px 8px; font-size: 9px; line-height: 1.25; }
 }
 
 @keyframes logoFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }

@@ -1,5 +1,5 @@
 // ============================================================================
-// 《小象团团 · 街头乐斗》单一主界面横版客户端（左常驻战斗舞台 + 右常驻多页签面板）
+// 《小象团团 · 街头乐斗》全屏战斗主界面 + 覆盖式子界面浮窗控制器（王者/率土架构）
 // ============================================================================
 
 import { gameEndpoint, escapeHtml } from "./web.js";
@@ -19,7 +19,26 @@ const STAR_SVG = '<svg class="coin-svg" viewBox="0 0 24 24" aria-hidden="true"><
 const SOUND_ON_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.48 4.48 0 0 0 2.5-4zm0-8.5v2.06A7 7 0 0 1 19 12a7 7 0 0 1-2.5 5.44v2.06A9 9 0 0 0 21 12a9 9 0 0 0-4.5-8.5z"/></svg>';
 const SOUND_OFF_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3zm13.5 3 3.5-3.5-1.4-1.4L15 10.6l-3.6-3.5L10 8.5 13.6 12 10 15.5l1.4 1.4 3.6-3.5 3.6 3.5 1.4-1.4L16.5 12z"/></svg>';
 
-const ALL_TABS = ["login", "pve", "pvp", "bag", "arsenal", "records", "training", "guide"];
+const DRAWERS = {
+  login: { emblem: "🔑", title: "街头冒险 · 登录进服", meta: () => "首次登录自动创角" },
+  pve: { emblem: "🥊", title: "街头踢馆 · 十霸关卡", meta: () => `已通 ${state.profile?.pve_max_cleared || 0}/${PVE_STAGES.length} 关` },
+  pvp: { emblem: "⚔️", title: "异步乐斗 · 天台切磋", meta: () => "离线镜像 · 每日限挑 3 次" },
+  bag: { emblem: "🎒", title: "我的背包与属性", meta: () => `物品 ${state.items.length} 种` },
+  arsenal: {
+    emblem: "🗡️",
+    title: "武库图鉴",
+    meta: () => {
+      const w = state.profile?.weapon_ids?.length || 0;
+      const s = state.profile?.skill_ids?.length || 0;
+      return `武器 ${w} · 技能 ${s}`;
+    },
+  },
+  records: { emblem: "📜", title: "战报与复仇", meta: () => `最近 ${state.records.length} 场` },
+  training: { emblem: "🎯", title: "道场试招 · 道具演武", meta: () => "15 件搞笑街头武器" },
+  guide: { emblem: "📖", title: "街头十霸图鉴", meta: () => "登录后逐关挑战" },
+};
+
+const ALL_DRAWERS = Object.keys(DRAWERS);
 
 const state = {
   profile: null,
@@ -28,7 +47,7 @@ const state = {
   upgradePending: false,
   battleKind: null, // "practice" | "replay" | "live" | null
   staminaTimer: null,
-  activeTab: "login",
+  activeDrawer: "none",
   items: [],
   stageUses: new Map(),
   stagePrice: null,
@@ -105,6 +124,7 @@ const sock = new GameSocket({
     } else if (name === "S2C_ItemList") {
       state.items = payload.items || [];
       renderItems(state.items);
+      refreshDrawerMeta();
     } else if (name === "S2C_FighterInfo") {
       state.profile = payload.profile;
       renderLobby();
@@ -133,6 +153,7 @@ const sock = new GameSocket({
       state.pendingRevengeCount = payload.pending_revenge_count || 0;
       renderRevengeBadge();
       renderRecords();
+      refreshDrawerMeta();
     } else if (name === "S2C_GetBattleReplay") {
       state.battlePending = false;
       await handleReplayPlayback(payload.replay);
@@ -147,11 +168,10 @@ function enterLoggedInMode() {
   $("topbar-resources").classList.remove("hidden");
   $("standby-logo").classList.add("hidden");
   $("standby-status").classList.remove("hidden");
-  $("btn-quick-fight").classList.remove("hidden");
   document.querySelectorAll(".guest-only").forEach(el => el.classList.add("hidden"));
   document.querySelectorAll(".auth-only").forEach(el => el.classList.remove("hidden"));
-  if (state.activeTab === "login" || state.activeTab === "guide") {
-    switchTab("pve");
+  if (state.activeDrawer === "login" || state.activeDrawer === "guide") {
+    closeDrawer();
   }
 }
 
@@ -170,6 +190,63 @@ async function doLogin() {
     state.loginPending = false;
     toast("连接游戏服失败，请检查服务地址和网络", "error");
   }
+}
+
+// ==================== 覆盖式子界面浮窗控制（战斗进行中随时弹出/切换/收起） ====================
+function refreshDrawerMeta() {
+  if (state.activeDrawer === "none") return;
+  const metaEl = $("drawer-meta");
+  const isFighting = Boolean(director?.running);
+  if (isFighting) {
+    metaEl.textContent = "⚔️ 天台战斗实时进行中";
+    metaEl.classList.add("live-battle");
+    return;
+  }
+  metaEl.classList.remove("live-battle");
+  const cfg = DRAWERS[state.activeDrawer];
+  metaEl.textContent = cfg?.meta ? cfg.meta() : "";
+}
+
+function openDrawer(name) {
+  if (!DRAWERS[name]) return;
+  state.activeDrawer = name;
+  $("cabinet").dataset.drawer = name;
+
+  const cfg = DRAWERS[name];
+  $("drawer-emblem").textContent = cfg.emblem;
+  $("drawer-title").textContent = cfg.title;
+  refreshDrawerMeta();
+
+  for (const key of ALL_DRAWERS) {
+    $(`panel-${key}`)?.classList.toggle("hidden", key !== name);
+  }
+  document.querySelectorAll("button[data-drawer]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.drawer === name);
+  });
+  $("sub-overlay").classList.remove("hidden");
+
+  if (!state.profile) return;
+  if (name === "pve") refreshStageUses();
+  else if (name === "bag") sock.send("C2S_ItemList", {});
+  else if (name === "pvp") sock.send("C2S_PvpTargetList", { refresh: false });
+  else if (name === "records") sock.send("C2S_BattleRecordList", {});
+}
+
+function closeDrawer() {
+  state.activeDrawer = "none";
+  $("cabinet").dataset.drawer = "none";
+  $("sub-overlay").classList.add("hidden");
+  for (const key of ALL_DRAWERS) {
+    $(`panel-${key}`)?.classList.add("hidden");
+  }
+  document.querySelectorAll("button[data-drawer]").forEach((btn) => {
+    btn.classList.remove("active");
+  });
+}
+
+function toggleDrawer(name) {
+  if (state.activeDrawer === name) closeDrawer();
+  else openDrawer(name);
 }
 
 // ==================== 待机双 3D 团团挂载与释放 ====================
@@ -199,7 +276,7 @@ function mountStandbyActors() {
 
 function setArenaMode(mode) {
   const isBattle = mode === "battle";
-  $("arena-pane").dataset.mode = mode;
+  $("cabinet").dataset.mode = mode;
   $("arena-standby").classList.toggle("hidden", isBattle);
   $("battle-hud").classList.toggle("hidden", !isBattle);
   $("battle-controls").classList.toggle("hidden", !isBattle);
@@ -212,9 +289,10 @@ function setArenaMode(mode) {
     setBattleLogOpen(false);
     mountStandbyActors();
   }
+  refreshDrawerMeta();
 }
 
-// ==================== 顶部栏、背包与各页签渲染 ====================
+// ==================== 顶部悬浮 HUD、背包与各子界面渲染 ====================
 function renderItems(items) {
   const gold = items.find(i => i.item_id === 1);
   $("top-gold").textContent = gold ? gold.quantity.toString() : "0";
@@ -272,32 +350,19 @@ function renderLobby() {
     <div class="stat-box"><span>反击</span><b>${((s.counter_rate || 0) / 100).toFixed(1)}%</b></div>
   `;
 
-  // 更新左侧舞台待机预告（下一关目标）
+  // 更新天台预告与右下角主战斜切按钮副标题
   const nextStage = PVE_STAGES.find(st => st.id === p.pve_max_cleared + 1) || PVE_STAGES[PVE_STAGES.length - 1];
   $("standby-target-title").textContent = p.pve_max_cleared >= PVE_STAGES.length
     ? `已通关全部十霸 · 可重温第 ${nextStage.id} 关`
-    : `下一目标：第 ${nextStage.id} 关 ${nextStage.name}`;
-  $("quick-fight-label").textContent = `挑战第${nextStage.id}关`;
-  $("btn-quick-fight").dataset.stage = String(nextStage.id);
+    : `第 ${nextStage.id} 关 · ${nextStage.name}`;
+  $("pve-cta-sub").textContent = `第${nextStage.id}关 · ${nextStage.name}`;
 
   updateStaminaDisplay();
   renderPendingBanner();
   renderArsenal(p);
   renderStages(p);
   renderRevengeBadge();
-}
-
-function switchTab(tab) {
-  state.activeTab = tab;
-  for (const key of ALL_TABS) {
-    $(`tab-${key}`)?.classList.toggle("active", tab === key);
-    $(`panel-${key}`)?.classList.toggle("hidden", tab !== key);
-  }
-  if (!state.profile) return;
-  if (tab === "pve") refreshStageUses();
-  else if (tab === "bag") sock.send("C2S_ItemList", {});
-  else if (tab === "pvp") sock.send("C2S_PvpTargetList", { refresh: false });
-  else if (tab === "records") sock.send("C2S_BattleRecordList", {});
+  refreshDrawerMeta();
 }
 
 function renderRevengeBadge() {
@@ -363,6 +428,7 @@ function renderPvpTargets() {
     btn.onclick = () => {
       if (!canLaunchLiveBattle()) return;
       const t = state.pvpTargets[Number(btn.dataset.idx)];
+      closeDrawer();
       state.battlePending = true;
       sock.send("C2S_PvpChallenge", {
         target_uid: t.target_uid,
@@ -376,7 +442,7 @@ function renderPvpTargets() {
 function renderRecords() {
   const box = $("record-list");
   if (!state.records.length) {
-    box.innerHTML = '<div class="empty-tip">还没有战报记录，快去“踢馆”或“乐斗”打一场吧！</div>';
+    box.innerHTML = '<div class="empty-tip">还没有战报记录，快去“街头踢馆”或“异步乐斗”打一场吧！</div>';
     return;
   }
   box.innerHTML = state.records.map((r, idx) => {
@@ -406,6 +472,7 @@ function renderRecords() {
     btn.onclick = () => {
       if (!canLaunchReplay()) return;
       const r = state.records[Number(btn.dataset.idx)];
+      closeDrawer();
       state.battlePending = true;
       sock.send("C2S_GetBattleReplay", { replay_id: r.replay_id });
     };
@@ -414,6 +481,7 @@ function renderRecords() {
     btn.onclick = () => {
       if (!canLaunchLiveBattle()) return;
       const r = state.records[Number(btn.dataset.idx)];
+      closeDrawer();
       state.battlePending = true;
       sock.send("C2S_PvpChallenge", {
         target_uid: r.opponent_uid,
@@ -445,7 +513,7 @@ function renderPendingBanner() {
   const btn = $("btn-open-upgrade");
   if (pend && pend.remaining_count > 0) {
     btn.classList.remove("hidden");
-    btn.textContent = `🎁 三选一 (${pend.remaining_count})`;
+    $("upgrade-badge-text").textContent = `三选一 (${pend.remaining_count})`;
   } else {
     btn.classList.add("hidden");
   }
@@ -456,16 +524,15 @@ function renderArsenal(p) {
   const skills = p.skill_ids || [];
   const items = [...weapons, ...skills];
   $("arsenal-count").textContent = String(items.length);
-  $("arsenal-summary").textContent = `武器 ${weapons.length} · 技能 ${skills.length}`;
 
-  // 背包页的武库缩略图标条
+  // 背包内的已领悟武库缩略图标条
   const strip = $("bag-loadout");
   strip.innerHTML = items.map((id) => {
     const d = describeItem(id);
     return `<button type="button" class="loadout-pip ${d.kind}" title="${escapeHtml(d.name)}：${escapeHtml(d.desc)}">${weaponSVG(id)}</button>`;
   }).join("");
   strip.querySelectorAll("button").forEach(btn => {
-    btn.onclick = () => switchTab("arsenal");
+    btn.onclick = () => openDrawer("arsenal");
   });
 
   const box = $("arsenal-list");
@@ -502,6 +569,7 @@ function launchPveStage(stageId) {
     if (!window.confirm(`第${stageId}关免费次数已用完。消耗 ${price.quantity} ${price.name} 和 10 体力挑战一次？`)) return;
     req.confirmed_cost = { item_id: price.item_id, quantity: price.quantity };
   }
+  closeDrawer();
   state.battlePending = true;
   try {
     sock.send("C2S_PveChallenge", req);
@@ -550,7 +618,7 @@ function renderStages(p) {
   });
 }
 
-// ==================== 嵌入式战斗演出（不切页、不遮挡右侧功能区） ====================
+// ==================== 全屏主舞台实时战斗演出（可随时叠开任意功能浮窗） ====================
 function setBattleLogOpen(open) {
   $("battle-log").classList.toggle("hidden", !open);
   $("btn-log").setAttribute("aria-pressed", String(open));
@@ -559,7 +627,7 @@ function setBattleLogOpen(open) {
 function canLaunchLiveBattle() {
   if (state.battlePending) return false;
   if (director?.running && state.battleKind === "live") {
-    toast("战斗演出进行中，可点舞台「跳过」立即结束并开打下一场");
+    toast("战斗演出进行中，可点画面右上「跳过」立即结束并开打下一场");
     return false;
   }
   return true;
@@ -596,6 +664,7 @@ async function playBattle(replay, kind = "live") {
   try {
     director = createDirector();
     director.setSpeed(battleSpeed);
+    refreshDrawerMeta();
     await director.play(replay);
     return token === battleToken;
   } catch (err) {
@@ -608,6 +677,7 @@ async function playBattle(replay, kind = "live") {
     if (token === battleToken) {
       $("btn-skip").disabled = true;
       $("btn-skip").classList.add("hidden");
+      refreshDrawerMeta();
     }
   }
 }
@@ -621,9 +691,10 @@ function closeBattle() {
 async function playPractice(propId = 0) {
   if (state.battlePending) return;
   if (director?.running && state.battleKind === "live") {
-    toast("实时战斗进行中，请先点击舞台「跳过」或等待结束");
+    toast("实时战斗进行中，请先点击画面右上「跳过」或等待结束");
     return;
   }
+  closeDrawer();
   state.lastPracticeId = propId;
   const replay = practiceFor(propId);
   let completed = false;
@@ -639,14 +710,14 @@ async function playPractice(propId = 0) {
   $("result-title").textContent = propId ? WEAPONS[propId].name : `${replay.attacker.name}赢啦！`;
   $("result-title").className = "win";
   $("result-detail").textContent = propId ? "道具试招 · 伤害仅供演示" : "本场为离线试玩，无消耗和奖励。";
-  $("btn-close-battle").textContent = "回到待机";
+  $("btn-close-battle").textContent = "收起战报";
   $("battle-result").classList.remove("hidden");
 }
 
 async function handleBattleResult(payload, isPvp = false) {
   const completed = await playBattle(payload.replay, "live");
 
-  // 无论玩家此时在看背包还是武库，结算完成立即实时同步角色、背包与关卡数据
+  // 即使玩家正在背包/武库浮窗中查看，战斗结束也立刻同步角色、背包与关卡数据
   state.profile = payload.profile;
   renderLobby();
   if (sock.ws?.readyState === WebSocket.OPEN) {
@@ -654,7 +725,7 @@ async function handleBattleResult(payload, isPvp = false) {
     if (!isPvp) refreshStageUses();
     if (isPvp) {
       sock.send("C2S_BattleRecordList", {});
-      if (state.activeTab === "pvp") sock.send("C2S_PvpTargetList", { refresh: false });
+      if (state.activeDrawer === "pvp") sock.send("C2S_PvpTargetList", { refresh: false });
     }
   }
   if (!completed) return;
@@ -679,7 +750,7 @@ async function handleBattleResult(payload, isPvp = false) {
   $("result-detail").append(gains);
 
   const hasPick = state.profile.pending_upgrade?.remaining_count > 0;
-  $("btn-close-battle").textContent = hasPick ? "🎁 领悟三选一" : "回到待机";
+  $("btn-close-battle").textContent = hasPick ? "🎁 领悟三选一" : "收起战报";
   $("battle-result").classList.remove("hidden");
 }
 
@@ -690,7 +761,7 @@ async function handleReplayPlayback(replay) {
   $("result-title").textContent = "📺 战报回放结束";
   $("result-title").className = "win";
   $("result-detail").innerHTML = `<div>${escapeHtml(replay.attacker.name)} VS ${escapeHtml(replay.defender.name)} · 胜者：<b>${escapeHtml(replay.winner_side === 1 ? replay.attacker.name : replay.defender.name)}</b></div>`;
-  $("btn-close-battle").textContent = "回到待机";
+  $("btn-close-battle").textContent = "收起战报";
   $("battle-result").classList.remove("hidden");
 }
 
@@ -799,18 +870,20 @@ window.addEventListener("DOMContentLoaded", () => {
     doLogin();
   };
 
-  // 右侧多页签切换（战斗中随时可切换！）
-  for (const key of ALL_TABS) {
-    $(`tab-${key}`).onclick = () => switchTab(key);
-  }
-  $("btn-quick-bag").onclick = () => switchTab("bag");
-
-  // 左侧舞台待机与战斗控制
-  $("btn-practice").onclick = () => playPractice(0);
-  $("btn-quick-fight").onclick = () => {
-    const stageId = Number($("btn-quick-fight").dataset.stage || 1);
-    launchPveStage(stageId);
+  // 四周悬浮入口 & 底部功能图标列 -> 统一打开覆盖式子界面（战斗不中断）
+  document.querySelectorAll("button[data-drawer]").forEach((btn) => {
+    btn.onclick = () => toggleDrawer(btn.dataset.drawer);
+  });
+  $("topbar-guest").onclick = () => toggleDrawer("login");
+  $("topbar-hero").onclick = () => toggleDrawer("bag");
+  $("btn-quick-bag").onclick = () => toggleDrawer("bag");
+  $("btn-close-drawer").onclick = closeDrawer;
+  $("sub-overlay").onclick = (event) => {
+    if (event.target === $("sub-overlay")) closeDrawer();
   };
+
+  // 全屏舞台实战控制
+  $("btn-practice").onclick = () => playPractice(0);
   $("btn-drill").onclick = () => playPractice(Number($("practice-prop").value));
   $("btn-replay-practice").onclick = () => playPractice(state.lastPracticeId);
   $("btn-speed").onclick = () => {
@@ -826,11 +899,16 @@ window.addEventListener("DOMContentLoaded", () => {
     if (hasPick) openUpgradeModalIfNeeded();
   };
 
-  // 升级三选一弹窗控制
+  // 升级三选一弹窗 & Escape 快捷关闭
   $("btn-open-upgrade").onclick = openUpgradeModalIfNeeded;
   $("btn-close-upgrade").onclick = () => $("upgrade-modal").classList.add("hidden");
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") $("upgrade-modal").classList.add("hidden");
+    if (e.key !== "Escape") return;
+    if (!$("upgrade-modal").classList.contains("hidden")) {
+      $("upgrade-modal").classList.add("hidden");
+    } else if (state.activeDrawer !== "none") {
+      closeDrawer();
+    }
   });
 
   // 数据刷新与音效
