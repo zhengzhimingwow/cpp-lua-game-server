@@ -4,19 +4,17 @@ H5 由云端 Nginx 提供静态网页，浏览器使用同一入口的 `/ws` 请
 
 ## 访问
 
-在有 SSH 权限的电脑上，把 `ECS_HOST` 和 `ECS_KEY` 分别设为主机地址和密钥路径，保持以下命令运行。
+已开启公网 HTTP 80 端口直连（无需 SSH 端口转发），在浏览器直接打开：
 
-```sh
-ssh -NT -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 \
-  -i "$ECS_KEY" -L 127.0.0.1:19080:127.0.0.1:19080 "admin@$ECS_HOST"
-```
+- **公网直连入口**：`http://47.102.44.119/`（页面与同源 WebSocket `/ws` 均走 80 端口代理到本机 `127.0.0.1:19901`）
+- **保留回环入口**：ECS 本机 `http://127.0.0.1:19080/` 继续保留用于健康检查与按需 SSH 转发
 
-用本机浏览器打开 [云端试玩](http://127.0.0.1:19080/)。`19080` 是转发入口，`8080` 是本机独立开发环境。云端使用独立新库，不会同步本机角色。断开 SSH 只会中断访问，ECS 上的服务继续运行。
+如需改回仅 SSH 转发访问，移除 `/opt/cpp-lua-game/nginx.conf` 中的 `listen 0.0.0.0:80;` 并重建 `web` 容器，或在阿里云安全组收紧 TCP 80 来源 IP。`8080` 仍为本机独立开发环境。云端使用独立新库，不会同步本机角色。
 
 | 组件 | 云主机端口 | 运行位置 |
 | --- | --- | --- |
-| H5 和 WebSocket 代理 | 19080 | [Nginx](../deploy/ecs/nginx.conf)，网页目录 `/opt/cpp-lua-game/web` |
-| GameSvr | 19901 | [systemd](../deploy/ecs/cpp-lua-game.service)，程序和 Lua 在 `/opt/cpp-lua-game`，日志在 `/var/lib/cpp-lua-game/logs` |
+| H5 和 WebSocket 代理 | 80（公网直连） / 19080（本机回环） | [Nginx](../deploy/ecs/nginx.conf)，网页目录 `/opt/cpp-lua-game/web` |
+| GameSvr | 19901（仅本机回环） | [systemd](../deploy/ecs/cpp-lua-game.service)，程序和 Lua 在 `/opt/cpp-lua-game`，日志在 `/var/lib/cpp-lua-game/logs` |
 | MySQL 8.4 | 19306（当前为公网 IPv4） | [Compose](../deploy/ecs/compose.yaml) 独立卷 `cpp-lua-game_data`，包含 `game_svr_db` 和 `game_cfg_db` |
 
 绑定域名前需确定主机名、访问人群及站点访问控制。当前 Nginx 校验 WebSocket Origin 与入口协议、主机和端口一致。若后续在外层终止 TLS，须按最终 HTTPS 域名单独校验 Origin，保持页面与 WebSocket 共用访问限制和对应的路径，并转发 [WebSocket 升级头](https://nginx.org/en/docs/http/websocket.html)。网页支持同目录 `wss` 路径。本次未设置公网 DNS 或证书。
@@ -97,3 +95,5 @@ curl -fsS http://127.0.0.1:19080/tuantuan/tuantuan.glb | cmp - web/tuantuan/tuan
 2026-12-13，ECS 从 GitHub 按提交 `de82135` 下载源码并校验 Git 树，完成 Release 构建、协议和热更测试。随后正常克隆的仓库也核对到相同提交与目录树。切换前将旧程序、网页、Lua 和两库备份到仅 root 可读的 `/var/backups/cpp-lua-game/` 时间戳目录，验证压缩包、22 张表及 SHA-256。原有 105 条静态配置与旧种子逐条一致，修复中文编码和注释后，新配置 100 条与当前种子逐条一致。10 张业务表除角色和防守快照形象 ID 外均保持原值。
 
 同日，通过 SSH 转发逐字节核对全部 29 个 H5 文件。Chrome 中 15 件道具逐一试招通过。测试区 99991 的旧号成功播放原战报，新号免费踢馆一次，回放日志和双方血量与实战一致。重登后再回放仍为 50 金币、免费使用 1 次、付费 0 次和 1 场战报。未替玩家选择待领悟选项。非同源 WebSocket 请求返回 403，旧版动画文件返回 404。
+
+2026-12-19，在 Nginx 新增 `0.0.0.0:80` 监听实现公网直连（无需 SSH 转发），保留 `127.0.0.1:19080` 本机健康检查入口。直接通过公网 `http://47.102.44.119/` 验证 Chrome 页面与双 3D 团团加载无报错、`ws://47.102.44.119/ws` 握手成功、非同源 `/ws` 返回 `403`。
