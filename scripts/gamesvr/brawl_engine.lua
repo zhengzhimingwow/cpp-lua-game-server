@@ -115,7 +115,7 @@ function M.calc_stats(base, weapon_ids, skill_ids)
         dodge_rate = clamp(500 + agi * 40 + dodge_add, 0, 5500),
         crit_rate = clamp(500 + agi * 30, 0, 6500),
         crit_dmg = 15000,
-        combo_rate = clamp(500 + combo_add, 0, 5000),
+        combo_rate = clamp(5000 + combo_add, 0, 8000),
         counter_rate = clamp(500 + counter_add, 0, 4500),
     }
 
@@ -638,7 +638,7 @@ function M.simulate(attacker_spec, defender_spec, opts)
         if used_weapon_cfg and used_weapon_cfg.effect_type == 7 then
             combo_bp = combo_bp + used_weapon_cfg.effect_val
         end
-        if rng:chance_bp(clamp(combo_bp, 0, 8000)) then
+        if rng:chance_bp(clamp(combo_bp, 0, 10000)) then
             perform_weapon_or_fist(round, atk, def, ACTION.COMBO, 8500)
         end
     end

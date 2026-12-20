@@ -82,6 +82,7 @@ do
     assert(stats_base.str == 20 and stats_buff.str == 23) -- +15%
     assert(stats_base.spd == 20 and stats_buff.spd == 22) -- +10%
     assert(stats_buff.dodge_rate == stats_base.dodge_rate + 1200)
+    assert(stats_base.combo_rate == 5000)
     assert(stats_buff.combo_rate == stats_base.combo_rate + 1500)
     assert(stats_buff.counter_rate == stats_base.counter_rate + 1500)
     assert(power_buff > power_base)
