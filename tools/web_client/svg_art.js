@@ -1,4 +1,4 @@
-// 与战斗站位一致，左侧明黄、右侧青柠绿。
+// 与战斗站位一致，左侧冰蓝阿马杜、右侧薄荷绿镜像。
 export function tuantuanPortrait(rival = false) {
   const src = rival ? "./tuantuan/rival.png" : "./tuantuan/portrait.png";
   return `<img class="tuantuan-img" src="${src}" alt="小象团团" />`;

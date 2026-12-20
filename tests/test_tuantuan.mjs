@@ -164,21 +164,21 @@ try {
       emotions: { pain: 0, tear: 0, sad: 0, angry: 0 },
       victoryTips: [],
     };
-    // Check the lit fabric on an idle frame, before weapons or hit effects appear.
+    // Check the lit fleece accessory on an idle frame (Amadou hero ice-blue vs rival mint-green).
     function scarfColor(canvas) {
       const ctx = document.createElement("canvas").getContext("2d");
       ctx.canvas.width = canvas.width;
       ctx.canvas.height = canvas.height;
       ctx.drawImage(canvas, 0, 0);
       const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      let yellow = 0, lime = 0;
+      let ice = 0, mint = 0;
       for (let i = 0; i < pixels.length; i += 4) {
         const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
-        if (g > 140 && b < 45 && r - g > 15 && r - g < 55) yellow++;
-        if (g > 140 && b < 95 && g - r > 12) lime++;
+        if (b > 165 && g > 140 && b - r > 22) ice++;
+        if (g > 145 && g - r > 18 && g - b > 18) mint++;
       }
-      if (yellow > 50 && yellow > lime) return "Y05";
-      if (lime > 50 && lime > yellow) return "G03";
+      if (ice > 50 && ice > mint) return "ICE";
+      if (mint > 50 && mint > ice) return "MINT";
       return "unknown";
     }
     // FighterRig also samples for distance calculations. Only count visible frames.
@@ -237,7 +237,7 @@ try {
   await page.waitForSelector("#battle-result:not(.hidden)");
   await checkLayout(page, result);
   const frames = await page.evaluate(() => window.battleFrames);
-  assert.deepEqual(frames.scarves, {"body-left":"Y05", "body-right":"G03"});
+  assert.deepEqual(frames.scarves, {"body-left":"ICE", "body-right":"MINT"});
   assert.equal(frames.logBeforeFirstContact, 0);
   for (const key of ["pain", "tear", "sad", "angry"]) {
     assert.ok(frames.emotions[key] > 0.7, `expected ${key} emotion > 0.7, got ${frames.emotions[key]}`);
@@ -311,7 +311,7 @@ try {
   await page.waitForSelector("#battle-result:not(.hidden)");
   await page.click("#btn-close-battle");
   assert.deepEqual(errors, []);
-  console.log("Tuantuan OK: 33 bones, 15 actions, 15 props, Y05/G03 scarves, fallback portraits, scrub, mood, greeting, contact, release, 2x practice, landscape, rotation, log, mobile skip, replay, close, no socket.");
+  console.log("Tuantuan OK: 33 bones, 15 actions, 15 props, ICE/MINT Amadou accessories, fallback portraits, scrub, mood, greeting, contact, release, 2x practice, landscape, rotation, log, mobile skip, replay, close, no socket.");
 } finally {
   await browser.close();
   server.close();

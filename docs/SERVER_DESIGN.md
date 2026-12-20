@@ -1368,3 +1368,12 @@ Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，新增�
 * **多材质 NPR-PBR 卡通着色与日落融景**（[actor.js](../tools/web_client/tuantuan/actor.js)、[ink.js](../tools/web_client/tuantuan/ink.js)）：接入实时烘焙 AO（暖紫莓色缝隙影）、皮肤次表面散射与柔光高光、织物微纹理与棉边绒光、头发天使环各向异性高光、金属/釉面清漆高光，配合日落天台暖金轮廓光与无噪点 12 采样色相自适应彩墨描边；同步重渲 450×450 透明立绘 [portrait.png](../tools/web_client/tuantuan/portrait.png) 与 [rival.png](../tools/web_client/tuantuan/rival.png)。
 
 `npm test --prefix tools/tuantuan` 全通过（33 骨骼、15 动作、15 道具、Y05/G03 配色、四通道表情、胜利转鼻、双立绘降级及全屏/移动端布局零报错），并完成主舞台、侧视图、出拳与双立绘升级前后对比验收，随后同步发布至阿里云 ECS（http://47.102.44.119/）。
+
+### 官方 NICI 阿马杜毛绒基础素体与皮肤槽架构定型
+
+**2026-12-20 · Blender 4.3 Voxel Remesh + 毛绒着色器。** 确定 [amadou_master_ref.jpg](../tools/tuantuan/amadou_master_ref.jpg)（NICI 阿马杜圆润毛绒版）为《小象大乐斗》官方基础素体及后续所有皮肤的统一底座，彻底消除旧版多球拼装感：
+
+* **Blender 4.3 Voxel Remesh 一体化建模与皮肤槽**（[amadou_build.py](../tools/tuantuan/amadou_build.py)）：头、鼻、奶油耳窝大耳通过 `VOXEL REMESH + Smooth` 融为一块无缝暖灰丝绒网格，梨形胖身躯、手臂、大腿与尾巴融为一体并施加 3D 顺毛长绒雕刻位移，配圆润米白肉垫小爪与三趾胖脚；顶部冰蓝毛球冬帽（`Headwear`）与双层垂尾冰蓝毛绒围巾（`Neckwear`）作为独立皮肤槽绑定在既有 33 骨骼上，采用真实 3D 手臂胶囊距离权重 + 4 骨骼上限归一化与 64 射线 BVH AO 烘焙，从 `amadou.blend` 二次导出逐字节一致（4,200,800 字节）。
+* **毛绒/丝绒/摇粒绒渲染与零内缝描边**（[ink.js](../tools/web_client/tuantuan/ink.js)、[actor.js](../tools/web_client/tuantuan/actor.js)）：新增顺垂长毛丝微肌理 + 绒毛柔光晕（`Fur`）、摇粒绒卷粒微肌理（`Accessory`）、暖灰丝绒光泽（`Velour`），轮廓通道改为仅对外缘剪影做极柔收边（彻底消除内部拼装黑线）；五官 1:1 还原阿马杜紧挨椭圆白底黑瞳与细短弯眉，并保留全部痛苦/落泪/悲伤/发怒/眩晕/胜利转鼻动态表情；主角为经典冰蓝配饰（`ICE`），对手镜像自动切换为薄荷绒绿（`MINT`）。同步更新 450×450 双立绘与 [test_tuantuan.mjs](../tests/test_tuantuan.mjs)。
+
+`npm test --prefix tools/tuantuan` 全通过（33 骨骼、15 动作、15 道具、ICE/MINT 配饰、四通道表情、胜利转鼻与双立绘降级零报错），完成 560×560 原图对照、五姿态表情总览与日落天台双象实机核对，并同步上线至阿里云 ECS（http://47.102.44.119/）。

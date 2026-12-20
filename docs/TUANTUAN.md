@@ -11,12 +11,15 @@ mkdir -p build-tuan
 uv venv --python 3.11 build-tuan/venv
 uv pip install --python build-tuan/venv/bin/python bpy==4.3.0 numpy==1.26.4
 npm ci --prefix tools/tuantuan
-node tools/tuantuan/mesh.mjs build-tuan/mesh.json
-build-tuan/venv/bin/python tools/tuantuan/rig.py build-tuan/mesh.json \
-  build-tuan/tuantuan.glb --save build-tuan/tuantuan.blend
+build-tuan/venv/bin/python tools/tuantuan/amadou_build.py \
+  build-tuan/tuantuan.glb --save build-tuan/amadou.blend
 ```
 
-[mesh.mjs](../tools/tuantuan/mesh.mjs) 生成 58 个部件、57,815 个顶点、关节位置和鼻子各截面的中心点（含 5 缕层次刘海、加厚耳廓卷边、浅奶油腹斑、珍珠金星发夹、领巾金属环扣、冠军星扣腰带、运动护腕、脚踝护带与三簇尾刷）。[rig.py](../tools/tuantuan/rig.py) 在 Blender 4.3 中合并网格、生成权重与 5 套语义材质（`Skin / Face / Cloth / Hair / Gloss`），并用 `BVHTree` 对全角色执行 64 射线半球环境光遮蔽（AO）烘焙 + 拓扑平滑后写入 `Pigment` 顶点色 Alpha 通道（`COLOR_0.a`）。如果调整了细分数，同步检查 `weights()` 和 `skin()` 使用的环数与顶点顺序。手臂为 25 环 × 32 点，护腕为 15 环 × 32 点，腿从脚往上排列为 34 环 × 44 点，脚踝护带为 15 环 × 44 点，鼻子从根到尖为 49 环 × 24 点。
+[amadou_build.py](../tools/tuantuan/amadou_build.py) 以 [amadou_master_ref.jpg](../tools/tuantuan/amadou_master_ref.jpg)（NICI 阿马杜圆润毛绒版）作为官方统一基础素体与皮肤底座，在 Blender 4.3 中直接执行 **Voxel Remesh 一体化有机融合 + 3D 顺毛长绒/摇粒绒雕刻 + 拓扑权重平滑 + 64 射线 BVHTree 半球 AO 烘焙（写入 `COLOR_0.a`）**，输出 59,827 顶点 / 86,702 面、零拼装接缝的一体化主模型，并按模块化皮肤槽拆分：
+- **基础素体（`BaseBody`）**：无缝暖灰绒头/奶油大耳/双孔长鼻/胖手脚（`Velour / Face`）+ 蓬松灰棕长毛梨形身躯/手臂/大腿（`Fur`）；
+- **头部皮肤槽（`Headwear`）**：毛绒尖顶冬帽 + 冰蓝摇粒绒卷边与大毛球（`Fur / Accessory`）；
+- **颈部皮肤槽（`Neckwear`）**：冰蓝毛绒围巾与双层垂尾（`Accessory`）。
+后续所有皮肤均直接基于同一套 33 骨骼与素体替换/重染槽位即可兼容全部 15 套战斗动作与 15 件道具。
 
 Blender 工程和 GLB 只包含团团本体及其 15 段骨骼动作。15 件趣味道具由 H5 的 [toys.js](../tools/web_client/tuantuan/toys.js) 和 [goodies.js](../tools/web_client/tuantuan/goodies.js) 用程序创建。[props.js](../tools/web_client/tuantuan/props.js) 合并每件道具的几何体并缓存，[prop_motion.js](../tools/web_client/tuantuan/prop_motion.js) 根据手心或鼻尖的位置驱动道具。在 Blender 里编辑挥动、喷出等动作后，到网页预览中检查手势与道具是否对齐。单独修改道具形状、倾角和播放时长无需重导团团。
 
@@ -61,7 +64,7 @@ cp build-tuan/edited.glb tools/web_client/tuantuan/tuantuan.glb
 | `KO` | 0–20 | 13 帧触地，16 帧回弹，最后保持倒地 |
 | `Victory` | 0–26 | 10 帧跃起，16 帧落地，最后保持举手欢呼 |
 
-**资产验证**　2026-12-20 在上述 Blender 4.3 环境中分别从网格和保存后的 `tuantuan.blend` 工程导出，两个结果与当前 H5 资产逐字节一致。GLB 大小为 4,005,020 字节，含 5 个语义材质分区（`Skin / Face / Cloth / Hair / Gloss`）、64 射线烘焙顶点 AO（`COLOR_0.a`）、33 根骨骼和 15 段动画。已在 H5 舞台、动作预览及出拳极限拉伸中检查护腕、星扣腰带、脚踝护带与道具挂点。导出使用未压缩 GLB，无需 Draco 解码器。
+**资产验证**　2026-12-20 在上述 Blender 4.3 环境中分别从脚本和保存后的 `amadou.blend` 工程导出，两个结果与当前 H5 资产逐字节一致。GLB 大小为 4,200,800 字节，含语义材质分区（`Velour / Face / Fur / Accessory`）、64 射线烘焙顶点 AO（`COLOR_0.a`）、33 根骨骼和 15 段动画，主角使用冰蓝毛绒配饰（`ICE`），对手侧自动切换为薄荷绒绿（`MINT`）。导出使用未压缩 GLB，无需 Draco 解码器。
 
 ## 试玩与预览
 

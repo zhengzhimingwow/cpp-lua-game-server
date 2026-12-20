@@ -59,7 +59,7 @@ export class Actor extends InkView {
       }
       if (!node.isSkinnedMesh) return;
       node.frustumCulled = false;
-      const matKinds = { Skin: 0, Paint: 0, Face: 1, Cloth: 3, Hair: 4, Gloss: 5 };
+      const matKinds = { Velour: 0, Skin: 0, Paint: 0, Face: 1, Fur: 3, Accessory: 4, Cloth: 4, Hair: 3, Gloss: 5 };
       const kindVal = matKinds[node.material.name] ?? 0;
       node.material = new T.ShaderMaterial({
         uniforms: {
