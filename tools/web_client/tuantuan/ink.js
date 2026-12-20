@@ -5,7 +5,7 @@ export const vertex = `
 #include <skinning_pars_vertex>
 uniform float rival;
 varying vec3 pos, n, local, pig;
-varying float occ;
+varying float occ, bakedAo;
 void main(){
  #include <beginnormal_vertex>
  #include <skinbase_vertex>
@@ -17,11 +17,16 @@ void main(){
  pos = world.xyz;
  local = (position - vec3(0.,2.725,.07))/vec3(1.082,1.07,1.06);
  pig = sRGBTransferOETF(vec4(color.rgb,1.)).rgb;
- // Y05 明黄只用于领巾、结和飘带。先换成 G03 青柠绿，再与奶油边插值。
- if (rival > .5 && distance(pig * 255., vec3(255.,219.,22.)) < 1.) {
+ #ifdef USE_COLOR_ALPHA
+  bakedAo = clamp(color.a, .18, 1.);
+ #else
+  bakedAo = 1.;
+ #endif
+ // Y05 明黄用于领巾、结、飘带与护具色条。先换成 G03 青柠绿，再与奶油边插值。
+ if (rival > .5 && distance(pig * 255., vec3(255.,219.,22.)) < 1.5) {
    pig = vec3(178.,213.,69.) / 255.;
  }
- occ = .28 * (1.-smoothstep(.08,.48,abs(pos.y-1.77)));
+ occ = .22 * (1.-smoothstep(.08,.46,abs(pos.y-1.77)));
  gl_Position = projectionMatrix * viewMatrix * world;
 }
 `;
@@ -233,7 +238,7 @@ vec3 expression(vec3 color, vec3 p) {
  return color;
 }
 
-  varying vec3 pos,n,local,pig; varying float occ;
+  varying vec3 pos,n,local,pig; varying float occ,bakedAo;
   float noise(vec2 v){
    vec3 a=fract(vec3(v.xyx)*vec3(.1051,.11369,.13787));
    a+=dot(a,a.yzx+19.19);return fract((a.x+a.y)*a.z);
@@ -242,34 +247,87 @@ vec3 expression(vec3 color, vec3 p) {
    vec3 N=normalize(n);
    vec3 eye=normalize(vec3(0.,.108,1.));
    if(dot(eye,N)<0.)N*=-1.;
+   float ndv=clamp(dot(eye,N),0.,1.);
    float up=dot(N,vec3(.0,1.,0.));
-   float lit=dot(N,normalize(vec3(-.48,.87,.53)));
+   vec3 keyDir=normalize(vec3(-.46,.85,.56));
+   float lit=dot(N,keyDir);
+   vec3 H=normalize(keyDir+eye);
+   float nh=max(0.,dot(N,H));
 
-   float fr=pow(1.-clamp(dot(eye,N),0.,1.),2.);
-   float rim=max(0.,dot(N,normalize(vec3(.68,.74,-.42))));
-   float left=max(0.,dot(N,normalize(vec3(-.75,.54,-.51))));
-   float contact=exp(-max(.0,pos.y)*10.);
-   float ao=exp(-occ*.528-contact*.34);
+   float fr=pow(1.-ndv,2.15);
+   float rim=max(0.,dot(N,normalize(vec3(.68,.72,-.40))));
+   float left=max(0.,dot(N,normalize(vec3(-.74,.52,-.48))));
+   float contact=exp(-max(.0,pos.y)*9.5);
+   // 结合 Blender 烘焙 64 射线真实 AO 与地面接触影
+   float ao=clamp(bakedAo*(1.-.18*occ-.22*contact),.22,1.);
+   float litAo=lit-.36*(1.-ao);
 
-   float step1=smoothstep(-.25,-.07,lit-.28*occ);
-   float step2=smoothstep(.23,.49,lit-.21*occ);
-   vec3 wash=vec3(.769,.747,.824)+vec3(.149,.151,.107)*step1+vec3(.088,.084,.064)*step2;
-   vec3 b=pig*wash;
-   b*=1.-.052*pow(abs(1.-dot(eye,N)),2.);
-   b=mix(b,b*vec3(.875,.836,.902),smoothstep(.46,1.72,occ));
-   vec3 sunshine=vec3(1.,.845,.56);
-   float topLight=smoothstep(.61,.87,rim+.1*left+.20*fr);
-   b=mix(b,sunshine,.65*topLight*ao);
-   b=mix(b,vec3(1.,.911,.732),smoothstep(.55,.883,fr)*.772*smoothstep(.05,.64,up));
-   b+=vec3(.063,.025,.012)*(1.-smoothstep(-.91,-.07,up));
-   b=mix(b,vec3(.3,.255,.312),.29*contact);
-   if(kind==1.)b=expression(b,local);
+   float isCloth=step(2.5,kind)*step(kind,3.5);
+   float isHair=step(3.5,kind)*step(kind,4.5);
+   float isGloss=step(4.5,kind);
+   float isSkin=step(kind,1.5);
 
+   // 细腻三阶商业手办卡通过渡：暖光亮面 + 通透中调 + 暖紫柔和暗部
+   float s1=smoothstep(-.28,.02,litAo);
+   float s2=smoothstep(.20,.56,litAo);
+   vec3 shadowTint=mix(vec3(.72,.68,.84),vec3(.78,.74,.82),isCloth);
+   vec3 midLift=mix(vec3(.18,.18,.12),vec3(.15,.15,.12),isCloth);
+   vec3 hiLift=vec3(.11,.10,.07);
+   vec3 wash=shadowTint+midLift*s1+hiLift*s2;
 
-   float grain=noise(floor((local.xy+local.zy*vec2(.63,.26))*179.))-.5;
-   b+=grain*.026;
-   gl_FragColor=vec4(b,1.);
+   // Blender 烘焙缝隙阴影着色（暖紫莓色遮蔽，彻底替代灰黑脏影）
+   vec3 aoTint=mix(vec3(.64,.56,.76),vec3(1.,1.,1.),smoothstep(.22,.96,ao));
+   vec3 b=pig*wash*aoTint;
 
+   // 1) 皮肤/面部：柔绒次表面散射(SSS)与饱满球面微光泽
+   if(isSkin>.5){
+    float sss=exp(-pow((litAo-.04)*3.6,2.))*ao;
+    b+=vec3(.062,.024,.028)*sss;
+    float skinSpec=pow(nh,16.)*.085*ao;
+    b+=vec3(1.,.96,.90)*skinSpec;
+    // 耳廓等薄边暖橙透光感
+    b+=vec3(.075,.030,.025)*pow(fr,2.4)*smoothstep(-.2,.5,lit)*ao;
+   }
+
+   // 2) 织物（领巾/护腕/腰带/脚踝护带）：精细织纹 + 柔和棉布边缘绒光
+   if(isCloth>.5){
+    float weave=sin(local.x*92.)*sin(local.y*92.)*.011;
+    b*=1.+weave;
+    b+=vec3(.10,.09,.06)*pow(fr,2.3)*ao;
+   }
+
+   // 3) 头发/眉/尾簇：动漫天使环各向异性高光带
+   if(isHair>.5){
+    vec3 hairN=normalize(vec3(N.x,N.y*.42,N.z));
+    float band=smoothstep(.08,.48,N.y)*smoothstep(.92,.54,N.y);
+    float angel=pow(max(0.,dot(hairN,normalize(vec3(-.32,.58,.82)))),12.)*band;
+    float glint=pow(nh,28.)*.24;
+    b+=vec3(.42,.44,.62)*angel*ao+vec3(.92,.90,1.)*glint*ao;
+   }
+
+   // 4) 金属/釉面（星星发夹、腰带星扣、领巾金环、奶油指甲）：高光清漆与金色菲涅尔
+   if(isGloss>.5){
+    float specHi=pow(nh,44.)*.68;
+    float specMid=pow(nh,11.)*.22;
+    b=mix(b,b*vec3(1.06,1.02,.92),.35);
+    b+=vec3(1.,.97,.86)*specHi+vec3(1.,.86,.54)*specMid*ao;
+    b=mix(b,vec3(1.,.94,.72),pow(fr,2.2)*.42*ao);
+   }
+
+   // 日落天台融景打光：暖金夕阳轮廓光 + 地面暖橙反光
+   vec3 sunshine=vec3(1.,.83,.50);
+   float topLight=smoothstep(.54,.84,rim+.12*left+.24*fr);
+   b=mix(b,sunshine,mix(.56,.34,isCloth)*topLight*ao);
+   b=mix(b,vec3(1.,.90,.70),smoothstep(.56,.89,fr)*mix(.58,.32,isCloth)*smoothstep(.06,.66,up)*ao);
+   b+=vec3(.078,.034,.016)*(1.-smoothstep(-.88,-.04,up));
+   b=mix(b,vec3(.26,.21,.30),.26*contact);
+
+   if(kind>.5 && kind<1.5)b=expression(b,local);
+
+   // 极轻微手感颗粒，保持手办丝滑洁净质感
+   float grain=noise(floor((local.xy+local.zy*vec2(.63,.26))*210.))-.5;
+   b+=grain*.006;
+   gl_FragColor=vec4(clamp(b,0.,1.),1.);
 }
 `;
 
@@ -285,18 +343,18 @@ void main(){
  float z=texture2D(depth,v).r;
  float outer=0.;float inner=0.;
  if(z<.95){
-  for(int i=0;i<10;i++){
-   float a=float(i)*.628318;
+  for(int i=0;i<12;i++){
+   float a=float(i)*.5235988;
    vec2 off=px*vec2(cos(a),sin(a));
    float dz=texture2D(depth,v+off).r-z;
-   outer+=smoothstep(.001,.004,dz);
-   inner+=smoothstep(.0007,.0017,dz);
+   outer+=smoothstep(.0011,.0042,dz);
+   inner+=smoothstep(.0008,.0020,dz);
   }
-  float w=clamp(.214*outer+.106*inner,0.,1.);
-  vec3 outline=mix(vec3(.198,.179,.306),vec3(.46,.177,.114),smoothstep(.0,.29,color.r-color.b));
-  color=mix(color,outline,w*.764);
+  float w=clamp(.175*outer+.078*inner,0.,1.);
+  // 色相自适应彩墨描边：暖色区域偏琥珀棕，冷蓝区域偏深靛紫
+  vec3 inkCol=mix(vec3(.175,.152,.285),vec3(.44,.195,.115),smoothstep(.02,.32,color.r-color.b));
+  color=mix(color,inkCol,w*.72);
  }
- float paper=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;
- gl_FragColor=vec4((color+paper*.022)*sampleColor.a,sampleColor.a);
+ gl_FragColor=vec4(color*sampleColor.a,sampleColor.a);
 }
 `;

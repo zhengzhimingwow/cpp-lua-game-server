@@ -59,9 +59,11 @@ export class Actor extends InkView {
       }
       if (!node.isSkinnedMesh) return;
       node.frustumCulled = false;
+      const matKinds = { Skin: 0, Paint: 0, Face: 1, Cloth: 3, Hair: 4, Gloss: 5 };
+      const kindVal = matKinds[node.material.name] ?? 0;
       node.material = new T.ShaderMaterial({
         uniforms: {
-          kind: {value: node.material.name === "Face" ? 1 : 0},
+          kind: {value: kindVal},
           rival: {value: Number(rival)},
           face: {value: this.face},
           affect: {value: this.affect},

@@ -1358,3 +1358,13 @@ Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，新增�
 | Debug 构建与 CTest | 17/17 通过（新增 `rank_index` Boost.MultiIndex 单测与 `rank_system` 覆盖同秒先到、降战力保纪录、3/4·10/11·50/51·100/101 边界同分、同类多期重叠结算、PvP 首胜全边界、空榜、热更、余额溢出及配置热更拒绝） |
 | 临时 MySQL + 真 WebSocket E2E | `test_rank_e2e.py` 与 `test_game_config.py` 全通过，验证真实创角/踢馆/PvP 上榜、跨截止重启补结、`d_rank_reward` 入库、红点、原子领币、重复领币拒收、零金币账号自动补行领币与战后 `autosave` 增量不覆盖 |
 | H5 回归与视觉验收 | `npm test --prefix tools/tuantuan` 通过；Chrome 实机完成 `1280×720`（底栏红点、实时榜、已结算一键领币、我的奖单与领币即时反馈）及 `660×320` 移动端横屏截图验收，零报错零遮挡 |
+
+### Blender 4.3 团团 3D 模型精修与多材质烘焙升级
+
+**2026-12-20 · Blender 4.3 + H5 着色器。** 使用无头 Blender 4.3（`bpy==4.3.0`）对小象团团做手办级建模、穿搭、AO 烘焙与多材质渲染升级，完全保持既有 33 根骨骼、15 段动作、15 件道具挂点与四通道受击表情兼容：
+
+* **造型与乐斗穿搭**（[mesh.mjs](../tools/tuantuan/mesh.mjs)）：升级为 58 个部件 / 57,815 个顶点，新增 5 缕渐变层次刘海、加厚耳廓卷边与暖粉绒感耳窝、高细分身躯与奶油浅腹斑、珍珠芯金星发夹、领巾金属环扣、带金星徽章的冠军腰带、紧贴手腕的运动护腕、脚踝护带与三簇尾刷；主角采用 Y05 明黄饰条、对手自动映射为 G03 青柠绿饰条。
+* **Blender 4.3 真实 64 射线 AO 烘焙与 5 材质分区**（[rig.py](../tools/tuantuan/rig.py)）：在 Blender 中通过 `BVHTree` 对整身模型执行 64 射线半球环境光遮蔽烘焙并做 2 轮拓扑平滑，写入 `COLOR_0.a`（不增加贴图开销）；按 `Skin / Face / Cloth / Hair / Gloss` 拆为 5 个材质槽并同步保存可编辑的 `tuantuan.blend`（从工程二次导出与源构建逐字节一致）。
+* **多材质 NPR-PBR 卡通着色与日落融景**（[actor.js](../tools/web_client/tuantuan/actor.js)、[ink.js](../tools/web_client/tuantuan/ink.js)）：接入实时烘焙 AO（暖紫莓色缝隙影）、皮肤次表面散射与柔光高光、织物微纹理与棉边绒光、头发天使环各向异性高光、金属/釉面清漆高光，配合日落天台暖金轮廓光与无噪点 12 采样色相自适应彩墨描边；同步重渲 450×450 透明立绘 [portrait.png](../tools/web_client/tuantuan/portrait.png) 与 [rival.png](../tools/web_client/tuantuan/rival.png)。
+
+`npm test --prefix tools/tuantuan` 全通过（33 骨骼、15 动作、15 道具、Y05/G03 配色、四通道表情、胜利转鼻、双立绘降级及全屏/移动端布局零报错），并完成主舞台、侧视图、出拳与双立绘升级前后对比验收，随后同步发布至阿里云 ECS（http://47.102.44.119/）。

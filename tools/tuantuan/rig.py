@@ -9,8 +9,10 @@ from math import degrees, radians
 from pathlib import Path
 
 import bpy
+import bmesh
 import numpy as np
 from mathutils import Euler, Quaternion, Vector
+from mathutils.bvhtree import BVHTree
 
 
 def xyz(point):
@@ -93,16 +95,31 @@ def weights(part, pos, index):
         t = index // 32 / 24
         elbow, hand = blend(.03, .65, t), blend(.51, .99, t)
         return {'Arm' + s: 1 - elbow, 'Forearm' + s: elbow - hand, 'Hand' + s: hand}
+    if part.startswith("Wrist."):
+        w = (index // 32) / 14
+        t = .74 + .21 * w
+        elbow, hand = blend(.03, .65, t), blend(.51, .99, t)
+        return {'Arm' + s: 1 - elbow, 'Forearm' + s: elbow - hand, 'Hand' + s: hand}
     if part.startswith("Leg."):
         k = index // 44
+        shin, thigh = blend(10, 19, k), blend(16, 29, k)
+        return {'Foot' + s: 1 - shin, 'Shin' + s: shin - thigh, 'Leg' + s: thigh}
+    if part.startswith("Ankle."):
+        k = 12.2 + 4.8 * ((index // 44) / 14)
         shin, thigh = blend(10, 19, k), blend(16, 29, k)
         return {'Foot' + s: 1 - shin, 'Shin' + s: shin - thigh, 'Leg' + s: thigh}
     if part.startswith("Ear."):
         amount = blend(1.18, 2.15, abs(pos[0]))
         return {part: 1 - amount, 'EarTip' + s: amount}
-    if part == 'Body':
+    if part in ('Body', 'Belt'):
         amount = blend(.89, 1.56, pos[1])
         return {'Pelvis': 1 - amount, 'Chest': amount}
+    if part == 'Buckle':
+        return {'Pelvis': 1.}
+    if part == 'Clasp':
+        return {'Scarf': 1.}
+    if part == 'TailTuft':
+        return {'Tail': 1.}
     if part == 'Trunk':
         t = index // 24 / 8
         section = min(5, int(t))
@@ -110,6 +127,16 @@ def weights(part, pos, index):
         after = f'Trunk.{section + 2:02d}' if section < 5 else 'Tip'
         return {f'Trunk.{section + 1:02d}': 1 - t, after: t}
     return {part: 1.}
+
+
+MAT_ORDER = ('Skin', 'Face', 'Cloth', 'Hair', 'Gloss')
+MAT_PROPS = {
+    'Skin':  dict(roughness=0.62, metallic=0.0, coat=0.08),
+    'Face':  dict(roughness=0.60, metallic=0.0, coat=0.08),
+    'Cloth': dict(roughness=0.86, metallic=0.0, coat=0.0),
+    'Hair':  dict(roughness=0.34, metallic=0.05, coat=0.45),
+    'Gloss': dict(roughness=0.20, metallic=0.65, coat=0.85),
+}
 
 
 def paint(name):
@@ -120,14 +147,93 @@ def paint(name):
     vertex.layer_name = "Pigment"
     vertex.location = (-520, 280)
     bsdf = nt.nodes.get('Principled BSDF')
-    bsdf.inputs['Roughness'].default_value = .78
+    props = MAT_PROPS.get(name, MAT_PROPS['Skin'])
+    bsdf.inputs['Roughness'].default_value = props['roughness']
+    bsdf.inputs['Metallic'].default_value = props['metallic']
+    if 'Coat Weight' in bsdf.inputs:
+        bsdf.inputs['Coat Weight'].default_value = props['coat']
     nt.links.new(vertex.outputs['Color'], bsdf.inputs['Base Color'])
     return mat
+
+
+def bake_vertex_ao(mesh_data, samples=64, max_dist=1.25, smooth_passes=2):
+    """Bake real Blender 4.3 raytraced hemispherical Ambient Occlusion per vertex."""
+    bm = bmesh.new()
+    bm.from_mesh(mesh_data)
+    bm.verts.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    bm.normal_update()
+    bvh = BVHTree.FromBMesh(bm)
+
+    # Deterministic cosine-weighted Fibonacci hemisphere directions
+    golden = np.pi * (3.0 - np.sqrt(5.0))
+    idx = np.arange(samples, dtype=np.float64) + 0.5
+    r = np.sqrt(idx / samples)
+    theta = golden * idx
+    dirs_local = np.column_stack([r * np.cos(theta), r * np.sin(theta), np.sqrt(np.maximum(0.0, 1.0 - r * r))])
+
+    n_verts = len(bm.verts)
+    ao = np.ones(n_verts, dtype=np.float32)
+    eps = 0.0045
+    inv_n = 1.0 / samples
+    ray_cast = bvh.ray_cast
+
+    for vi, v in enumerate(bm.verts):
+        n = v.normal
+        if n.length_squared < 1e-10:
+            continue
+        nx, ny, nz = n.x, n.y, n.z
+        # Orthonormal tangent frame around vertex normal
+        if abs(nz) < 0.99:
+            inv_l = 1.0 / np.hypot(nx, ny)
+            tx, ty, tz = -ny * inv_l, nx * inv_l, 0.0
+        else:
+            tx, ty, tz = 1.0, 0.0, 0.0
+        bx = ny * tz - nz * ty
+        by = nz * tx - nx * tz
+        bz = nx * ty - ny * tx
+
+        ox = v.co.x + nx * eps
+        oy = v.co.y + ny * eps
+        oz = v.co.z + nz * eps
+        origin = Vector((ox, oy, oz))
+
+        occ = 0.0
+        for lx, ly, lz in dirs_local:
+            dx = tx * lx + bx * ly + nx * lz
+            dy = ty * lx + by * ly + ny * lz
+            dz = tz * lx + bz * ly + nz * lz
+            _, _, _, dist = ray_cast(origin, Vector((dx, dy, dz)), max_dist)
+            if dist is not None and dist > 0.002:
+                w = 1.0 - dist / max_dist
+                occ += w * w
+        # Subtle floor contact occlusion near ground plane (z = 0 in Blender space)
+        floor_occ = 0.35 * np.exp(-max(0.0, v.co.z) * 7.5)
+        ao[vi] = max(0.24, min(1.0, 1.0 - min(0.76, occ * inv_n * 1.45 + floor_occ)))
+
+    # Topological Laplacian smoothing within connected surfaces for silky-smooth AO
+    for _ in range(smooth_passes):
+        nxt = ao.copy()
+        for vi, v in enumerate(bm.verts):
+            edges = v.link_edges
+            if not edges:
+                continue
+            acc = ao[vi] * 2.0
+            cnt = 2.0
+            for e in edges:
+                acc += ao[e.other_vert(v).index]
+                cnt += 1.0
+            nxt[vi] = acc / cnt
+        ao = nxt
+
+    bm.free()
+    return ao
 
 
 def skin(rig, meshes, source_pivots):
     coords, faces, colors, face_slots = [], [], [], []
     influences = {b.name: [] for b in rig.data.bones}
+    mat_index_map = {name: i for i, name in enumerate(MAT_ORDER)}
     for section in meshes:
         offset = len(coords)
         points = np.reshape(section['positions'], (-1, 3))
@@ -144,17 +250,25 @@ def skin(rig, meshes, source_pivots):
         triangles = np.reshape(section['indices'], (-1, 3)) + offset
         faces.extend(triangles.tolist())
         colors.extend(section['colors'])
-        face_slots.extend([int(section['material'] == 'Face')] * len(triangles))
+        mat_name = section['material']
+        if mat_name == 'Paint':
+            mat_name = 'Skin'
+        slot = mat_index_map.get(mat_name, 0)
+        face_slots.extend([slot] * len(triangles))
 
     data = bpy.data.meshes.new("TuantuanSkin")
     data.from_pydata(coords, [], faces)
-    data.materials.append(paint('Paint'))
-    data.materials.append(paint('Face'))
+    for name in MAT_ORDER:
+        data.materials.append(paint(name))
     data.polygons.foreach_set("material_index", face_slots)
     data.polygons.foreach_set("use_smooth", [True] * len(faces))
+    data.update()
+
+    # Bake real Blender 4.3 raytraced Ambient Occlusion into Pigment alpha (COLOR_0.a)
+    ao = bake_vertex_ao(data, samples=64, max_dist=1.25, smooth_passes=2)
     pigment = data.color_attributes.new("Pigment", 'BYTE_COLOR', 'POINT')
     rgb = np.reshape(colors, (-1, 3))
-    rgba = np.column_stack([rgb, np.ones(len(rgb))]).astype(np.float32)
+    rgba = np.column_stack([rgb, ao]).astype(np.float32)
     pigment.data.foreach_set('color_srgb', rgba.ravel())
     data.update()
 

@@ -16,7 +16,7 @@ build-tuan/venv/bin/python tools/tuantuan/rig.py build-tuan/mesh.json \
   build-tuan/tuantuan.glb --save build-tuan/tuantuan.blend
 ```
 
-[mesh.mjs](../tools/tuantuan/mesh.mjs) 生成 43 个部件、37,371 个顶点、关节位置和鼻子各截面的中心点。[rig.py](../tools/tuantuan/rig.py) 合并网格并生成权重、动作和预览材质。如果调整了细分数，同步检查 `weights()` 和 `skin()` 使用的环数与顶点顺序。手臂为 25 环 × 32 点，腿从脚往上排列为 34 环 × 44 点，鼻子从根到尖为 49 环 × 24 点。
+[mesh.mjs](../tools/tuantuan/mesh.mjs) 生成 58 个部件、57,815 个顶点、关节位置和鼻子各截面的中心点（含 5 缕层次刘海、加厚耳廓卷边、浅奶油腹斑、珍珠金星发夹、领巾金属环扣、冠军星扣腰带、运动护腕、脚踝护带与三簇尾刷）。[rig.py](../tools/tuantuan/rig.py) 在 Blender 4.3 中合并网格、生成权重与 5 套语义材质（`Skin / Face / Cloth / Hair / Gloss`），并用 `BVHTree` 对全角色执行 64 射线半球环境光遮蔽（AO）烘焙 + 拓扑平滑后写入 `Pigment` 顶点色 Alpha 通道（`COLOR_0.a`）。如果调整了细分数，同步检查 `weights()` 和 `skin()` 使用的环数与顶点顺序。手臂为 25 环 × 32 点，护腕为 15 环 × 32 点，腿从脚往上排列为 34 环 × 44 点，脚踝护带为 15 环 × 44 点，鼻子从根到尖为 49 环 × 24 点。
 
 Blender 工程和 GLB 只包含团团本体及其 15 段骨骼动作。15 件趣味道具由 H5 的 [toys.js](../tools/web_client/tuantuan/toys.js) 和 [goodies.js](../tools/web_client/tuantuan/goodies.js) 用程序创建。[props.js](../tools/web_client/tuantuan/props.js) 合并每件道具的几何体并缓存，[prop_motion.js](../tools/web_client/tuantuan/prop_motion.js) 根据手心或鼻尖的位置驱动道具。在 Blender 里编辑挥动、喷出等动作后，到网页预览中检查手势与道具是否对齐。单独修改道具形状、倾角和播放时长无需重导团团。
 
@@ -61,7 +61,7 @@ cp build-tuan/edited.glb tools/web_client/tuantuan/tuantuan.glb
 | `KO` | 0–20 | 13 帧触地，16 帧回弹，最后保持倒地 |
 | `Victory` | 0–26 | 10 帧跃起，16 帧落地，最后保持举手欢呼 |
 
-**资产验证**　2026-12-13 在上述环境中分别从网格和保存后的 Blender 工程导出，两个结果与当前 H5 资产逐字节一致。GLB 大小为 2,707,652 字节，含 2 个材质分区和 15 段动画。原有 11 段动画各通道的时间和取样数据保持不变。已在 H5 战斗视角检查新增动作的蓄力、出手和收势，核对鼻尖和双手的道具挂点。导出使用未压缩 GLB，无需 Draco 解码器。
+**资产验证**　2026-12-20 在上述 Blender 4.3 环境中分别从网格和保存后的 `tuantuan.blend` 工程导出，两个结果与当前 H5 资产逐字节一致。GLB 大小为 4,005,020 字节，含 5 个语义材质分区（`Skin / Face / Cloth / Hair / Gloss`）、64 射线烘焙顶点 AO（`COLOR_0.a`）、33 根骨骼和 15 段动画。已在 H5 舞台、动作预览及出拳极限拉伸中检查护腕、星扣腰带、脚踝护带与道具挂点。导出使用未压缩 GLB，无需 Draco 解码器。
 
 ## 试玩与预览
 
