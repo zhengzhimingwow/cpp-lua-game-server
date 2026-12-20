@@ -169,6 +169,49 @@ CREATE TABLE IF NOT EXISTS `d_user_behavior` (
     PRIMARY KEY (`user_id`, `rule_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家行为计数';
 
+-- 11. 单服历史最高分榜单记录（战力/等级/踢馆，严格破纪录才更新，不走延迟快照）
+CREATE TABLE IF NOT EXISTS `d_rank_entry` (
+    `server_id`  INT    NOT NULL COMMENT '所属逻辑区服ID',
+    `score_type` INT    NOT NULL COMMENT '成绩类型: 1=历史最高战力 2=历史最高等级 3=历史最高通关',
+    `user_id`    BIGINT NOT NULL COMMENT '玩家ID',
+    `score`      BIGINT NOT NULL DEFAULT 0 COMMENT '历史最高分',
+    `reached_at` BIGINT NOT NULL DEFAULT 0 COMMENT '首次达成该分数时间戳(秒)',
+    `reach_seq`  BIGINT NOT NULL DEFAULT 0 COMMENT '本服本成绩类型单调顺序号',
+    PRIMARY KEY (`server_id`, `score_type`, `user_id`),
+    KEY `idx_server_type_rank` (`server_id`, `score_type`, `score`, `reached_at`, `reach_seq`, `user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服历史最高分榜单记录';
+
+-- 12. 单服乐斗周榜有效首胜记录（每个对手每天只计首胜，重启按本期聚合）
+CREATE TABLE IF NOT EXISTS `d_rank_pvp_win` (
+    `server_id`  INT    NOT NULL COMMENT '所属逻辑区服ID',
+    `board_id`   INT    NOT NULL COMMENT '榜单ID',
+    `period_id`  BIGINT NOT NULL COMMENT '期号',
+    `user_id`    BIGINT NOT NULL COMMENT '攻方玩家ID',
+    `day_key`    INT    NOT NULL COMMENT '本地日期YYYYMMDD',
+    `target_uid` BIGINT NOT NULL COMMENT '守方真人玩家ID',
+    `reached_at` BIGINT NOT NULL DEFAULT 0 COMMENT '首胜达成时间戳(秒)',
+    `reach_seq`  BIGINT NOT NULL DEFAULT 0 COMMENT '本服本榜本期单调顺序号',
+    PRIMARY KEY (`server_id`, `board_id`, `period_id`, `user_id`, `day_key`, `target_uid`),
+    KEY `idx_board_period` (`server_id`, `board_id`, `period_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服乐斗周榜有效首胜记录';
+
+-- 13. 单服排行榜结算奖单（前 100 名单条批量写入，已领仅改 claimed_at）
+CREATE TABLE IF NOT EXISTS `d_rank_reward` (
+    `server_id`  INT    NOT NULL COMMENT '所属逻辑区服ID',
+    `board_id`   INT    NOT NULL COMMENT '榜单ID',
+    `period_id`  BIGINT NOT NULL COMMENT '期号',
+    `user_id`    BIGINT NOT NULL COMMENT '获奖玩家ID',
+    `rank_no`    INT    NOT NULL DEFAULT 0 COMMENT '最终名次(1~100)',
+    `score`      BIGINT NOT NULL DEFAULT 0 COMMENT '结算分数',
+    `reached_at` BIGINT NOT NULL DEFAULT 0 COMMENT '达成时间戳(秒)',
+    `reach_seq`  BIGINT NOT NULL DEFAULT 0 COMMENT '达成顺序号',
+    `gold`       BIGINT NOT NULL DEFAULT 0 COMMENT '固定奖励金币数',
+    `claimed_at` BIGINT NOT NULL DEFAULT 0 COMMENT '领取时间戳(0=未领)',
+    PRIMARY KEY (`server_id`, `board_id`, `period_id`, `user_id`),
+    UNIQUE KEY `uk_board_period_rank` (`server_id`, `board_id`, `period_id`, `rank_no`),
+    KEY `idx_user_claim` (`user_id`, `claimed_at`, `server_id`, `board_id`, `period_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服排行榜结算奖单';
+
 -- ============================================================================
 -- 静态配置库表结构 (game_cfg_db)
 -- ============================================================================
@@ -315,6 +358,46 @@ CREATE TABLE IF NOT EXISTS `s_behavior_period` (
     `end_at`      BIGINT NOT NULL,
     PRIMARY KEY (`schedule_id`, `period_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='行为计数活动排期';
+
+CREATE TABLE IF NOT EXISTS `s_server_config` (
+    `server_id` INT    NOT NULL COMMENT '逻辑区服ID(0=默认开服时间)',
+    `open_at`   BIGINT NOT NULL DEFAULT 0 COMMENT '开服时间戳(秒)',
+    PRIMARY KEY (`server_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='逻辑区服基础配置';
+
+CREATE TABLE IF NOT EXISTS `s_rank_board` (
+    `board_id`       INT         NOT NULL COMMENT '榜单ID(1=战力 2=等级 3=踢馆 4=乐斗周榜)',
+    `code`           VARCHAR(48) NOT NULL COMMENT 'Lua 枚举名',
+    `name`           VARCHAR(32) NOT NULL COMMENT '榜单显示名',
+    `score_type`     INT         NOT NULL DEFAULT 0 COMMENT '1=历史最高战力 2=历史最高等级 3=历史最高通关 4=乐斗周榜有效胜场',
+    `min_score`      BIGINT      NOT NULL DEFAULT 0 COMMENT '上榜与获奖门槛',
+    `schedule_type`  INT         NOT NULL DEFAULT 0 COMMENT '1=固定活动期 2=每周一零点循环',
+    `reward_tier_id` INT         NOT NULL DEFAULT 0 COMMENT '默认奖励档位方案ID',
+    `top_n`          INT         NOT NULL DEFAULT 0 COMMENT '发奖前N名(默认100)',
+    `enabled`        INT         NOT NULL DEFAULT 0 COMMENT '1=启用 0=停用',
+    PRIMARY KEY (`board_id`),
+    UNIQUE KEY `uk_code` (`code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服排行榜定义';
+
+CREATE TABLE IF NOT EXISTS `s_rank_period` (
+    `board_id`       INT    NOT NULL COMMENT '榜单ID',
+    `period_id`      BIGINT NOT NULL COMMENT '期号(开启后不得改号或复用)',
+    `start_day`      INT    NOT NULL DEFAULT 0 COMMENT '相对开服第N天开始(1=开服当天;0=绝对时间)',
+    `end_day`        INT    NOT NULL DEFAULT 0 COMMENT '相对开服第N天结束(含当天;0=绝对时间)',
+    `start_at`       BIGINT NOT NULL DEFAULT 0 COMMENT '绝对开始时间戳(秒,含)',
+    `end_at`         BIGINT NOT NULL DEFAULT 0 COMMENT '绝对结束时间戳(秒,不含)',
+    `min_score`      BIGINT NOT NULL DEFAULT 0 COMMENT '本期门槛(0=沿用榜单默认)',
+    `reward_tier_id` INT    NOT NULL DEFAULT 0 COMMENT '本期奖励档方案(0=沿用榜单默认)',
+    PRIMARY KEY (`board_id`, `period_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服排行榜固定期次配置';
+
+CREATE TABLE IF NOT EXISTS `s_rank_reward_tier` (
+    `tier_id`   INT    NOT NULL COMMENT '奖励方案ID(1=开服单榜 2=每周胜场榜)',
+    `rank_from` INT    NOT NULL COMMENT '起始名次(含)',
+    `rank_to`   INT    NOT NULL COMMENT '截止名次(含)',
+    `gold`      BIGINT NOT NULL DEFAULT 0 COMMENT '奖励金币数量',
+    PRIMARY KEY (`tier_id`, `rank_from`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服排行榜奖励档位配置';
 
 USE `game_svr_db`;
 

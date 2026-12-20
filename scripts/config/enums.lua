@@ -11,6 +11,7 @@ local PlayerModule = {
     BEHAVIOR = "behavior",
     BRAWL = "brawl",
     PVP = "pvp",
+    RANK = "rank",
 }
 
 ---@enum ItemReason
@@ -21,6 +22,7 @@ local ItemReason = {
     COUNTER = 4,
     QUEST = 5,
     CRAFT = 6,
+    RANK = 7,
 }
 
 ---@enum ItemDirection
@@ -35,6 +37,15 @@ local ResetType = { PERMANENT = 0, DAILY = 1, WEEKLY = 2, PERIOD = 3 }
 ---@enum BehaviorMode
 local BehaviorMode = { COUNT = "count", SUM = "sum", MAX = "max" }
 
+---@enum RankScoreType
+local RankScoreType = { POWER = 1, LEVEL = 2, PVE = 3, PVP_WIN = 4 }
+
+---@enum RankScheduleType
+local RankScheduleType = { FIXED = 1, WEEKLY = 2 }
+
+---@enum RankPeriodStatus
+local RankPeriodStatus = { ACTIVE = 1, SETTLING = 2, SETTLED = 3, UPCOMING = 4 }
+
 return {
     PlayerModule = Enum.readonly("PlayerModule", PlayerModule),
     ItemReason = Enum.readonly("ItemReason", ItemReason),
@@ -42,4 +53,7 @@ return {
     RewardID = Enum.readonly("RewardID", RewardID),
     ResetType = Enum.readonly("ResetType", ResetType),
     BehaviorMode = Enum.readonly("BehaviorMode", BehaviorMode),
+    RankScoreType = Enum.readonly("RankScoreType", RankScoreType),
+    RankScheduleType = Enum.readonly("RankScheduleType", RankScheduleType),
+    RankPeriodStatus = Enum.readonly("RankPeriodStatus", RankPeriodStatus),
 }

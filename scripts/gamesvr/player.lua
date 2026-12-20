@@ -7,6 +7,7 @@ local PlayerModules = require("common.player_modules")
 local PlayerBase = require("gamesvr.player_base")
 local PlayerFighter = require("gamesvr.player_fighter")
 local PlayerArsenal = require("gamesvr.player_arsenal")
+local PlayerItems = require("gamesvr.player_items")
 local M = {}
 
 function M.on_init()
@@ -55,6 +56,9 @@ function M.on_day(dt)
 end
 
 local function release(p)
+    if PlayerItems.defer_release(p.user_id, function() release(p) end) then
+        return
+    end
     local function done()
         PlayerModules.release(p)
         if G.State.players[p.user_id] == p then G.State.players[p.user_id] = nil end
@@ -83,7 +87,8 @@ function M.load(user_id, timeout_ms)
     if math.type(user_id) ~= "integer" or user_id <= 0 then
         return false, "invalid_argument"
     end
-    if sess.user_id or sess.loading or state.players[user_id] or state.loading[user_id] then
+    if sess.user_id or sess.loading or state.players[user_id] or state.loading[user_id] or
+        PlayerItems.is_claim_busy(user_id) then
         return false, "player_busy"
     end
     if not cpp.db_enabled then return false, "db_disabled" end

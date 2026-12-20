@@ -155,6 +155,7 @@ add_library(game_base STATIC
     src/core/logger.cpp
     src/core/timer.cpp
     src/core/app.cpp
+    src/core/rank_index.cpp
     src/net/ws_server.cpp
     src/script/lua_engine.cpp
     src/script/lua_config.cpp
@@ -207,6 +208,10 @@ if(BUILD_TESTING)
     add_executable(test_config_table tests/test_config_table.cpp)
     target_link_libraries(test_config_table PRIVATE game_base)
     add_test(NAME config_table COMMAND test_config_table)
+
+    add_executable(test_rank_index tests/test_rank_index.cpp)
+    target_link_libraries(test_rank_index PRIVATE game_base)
+    add_test(NAME rank_index COMMAND test_rank_index)
     add_test(NAME generate_tables
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_generate_tables.py")
     option(GAME_TEST_MYSQL_CONFIG "Run configuration integration tests with a temporary local mysqld" OFF)
@@ -215,6 +220,10 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_game_config.py"
                     "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
         set_tests_properties(game_config PROPERTIES TIMEOUT 120)
+        add_test(NAME rank_e2e
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rank_e2e.py"
+                    "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
+        set_tests_properties(rank_e2e PROPERTIES TIMEOUT 120)
     endif()
     add_executable(test_async tests/test_async.cpp)
     target_link_libraries(test_async PRIVATE game_base)
@@ -234,6 +243,7 @@ if(BUILD_TESTING)
     add_test(NAME player_items COMMAND test_module_manager --items)
     add_test(NAME player_counters COMMAND test_module_manager --counters)
     add_test(NAME player_behavior COMMAND test_module_manager --behavior)
+    add_test(NAME rank_system COMMAND test_module_manager --rank)
     add_test(NAME monitor COMMAND test_module_manager --monitor)
     add_test(NAME module_lifecycle
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_module_lifecycle.py"

@@ -119,12 +119,20 @@ function M.update(r, changes)
     return true
 end
 
+local function notify_clean(r, ok, reason)
+    local waiters = r.clean_waiters
+    if not waiters then return end
+    r.clean_waiters = nil
+    for _, cb in ipairs(waiters) do cb(ok, reason) end
+end
+
 local function failed(r, reason)
     r.saving = nil
     r.failures = r.failures + 1
     local server_id = r.key.server_id or rawget(r.row, "server_id") or "-"
     cpp.log_warn(string.format("[Save] table=%s server=%s shard_key=%d version=%d reason=%s failures=%d",
         r.name, server_id, r.key[schemas[r.name].shard_key], r.version, tostring(reason), r.failures))
+    notify_clean(r, false, reason)
     schedule(r, math.min(30000, 1000 * (1 << math.min(r.failures, 5))))
 end
 
@@ -141,6 +149,7 @@ local function confirmed(r, snapshot)
     end
     if not next(r.dirty_fields) then
         mark_clean(r)
+        notify_clean(r, true)
         if r.group.closing then detach(r) end
     elseif r.group.closing and not G.State.stopping then
         require("common.autosave").flush(r)
@@ -202,6 +211,41 @@ function M.flush(r)
         failed(r, reason)
     end
     return accepted, reason
+end
+
+-- 等待单条记录当前所有脏列和在途写入全部落库确认（供原子跨表领奖前对齐余额使用）。
+function M.wait_clean(r, done)
+    if type(done) ~= "function" then return false, "invalid_callback" end
+    if type(r) ~= "table" or state.records[r.id] ~= r then return false, "not_tracked" end
+    if not r.dirty and not r.saving then
+        done(true)
+        return true
+    end
+    r.clean_waiters = r.clean_waiters or {}
+    r.clean_waiters[#r.clean_waiters + 1] = done
+    if not r.saving then
+        local ok, reason = M.flush(r)
+        if not ok and reason ~= "in_flight" then
+            -- failed() 已触发 notify_clean；若因其他原因未触发则显式通知
+            notify_clean(r, false, reason)
+        end
+    end
+    return true
+end
+
+-- 仅在记录处于干净态且经数据库读回确认后，同步内存基线而不标脏。
+function M.sync_baseline(r, values)
+    if type(r) ~= "table" or state.records[r.id] ~= r then return false, "not_tracked" end
+    if r.dirty or r.saving or r.group.closing then return false, "busy" end
+    if type(values) ~= "table" then return false, "invalid_fields" end
+    local fields = schemas[r.name].fields
+    for field, value in next, values do
+        if not valid(fields[field], value) then return false, "invalid_fields" end
+    end
+    for field, value in next, values do
+        rawset(r.row, field, value)
+    end
+    return true
 end
 
 -- 主动存盘不卸载对象。每条记录独立入队，返回第一个未能提交的原因。

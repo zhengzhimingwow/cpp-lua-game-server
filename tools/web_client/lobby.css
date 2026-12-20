@@ -616,6 +616,315 @@
   font-weight: 700;
 }
 
+/* ==================== 🏆 单服排行榜与周期发奖浮窗 ==================== */
+.rank-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: clamp(4px, 0.55cqw, 8px);
+  margin-bottom: clamp(6px, 1.1cqh, 10px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.rank-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: clamp(5px, 0.95cqh, 8px) clamp(10px, 1.15cqw, 15px);
+  border-radius: 10px;
+  background: rgba(28, 38, 76, 0.72);
+  border: 1.6px solid rgba(154, 186, 240, 0.28);
+  color: var(--muted);
+  font-size: clamp(10px, 1cqw, 13px);
+  font-weight: 900;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.rank-tab:hover { color: #fff; border-color: rgba(255, 219, 102, 0.52); }
+.rank-tab.active {
+  background: linear-gradient(180deg, #ffe266, #ff9914);
+  border-color: #fff6b8;
+  color: #361800;
+  box-shadow: 0 2px 12px rgba(255, 196, 46, 0.35);
+}
+.rank-tab.rewards-tab { margin-left: auto; }
+.inline-red-dot {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #ff2a4d;
+  border: 1.4px solid #fff;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.rank-board-view, .rank-rewards-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(5px, 1cqh, 8px);
+}
+
+.rank-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rank-toolbar-left, .rank-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: clamp(5px, 0.7cqw, 9px);
+  flex-wrap: wrap;
+}
+
+.rank-period-select {
+  padding: clamp(3px, 0.65cqh, 6px) clamp(8px, 0.9cqw, 12px);
+  border-radius: 8px;
+  border: 1.6px solid rgba(255, 219, 102, 0.45);
+  background: rgba(10, 15, 36, 0.92);
+  color: var(--gold-hi);
+  font-size: clamp(10px, 0.95cqw, 12px);
+  font-weight: 800;
+}
+
+.rank-view-switch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(10, 15, 36, 0.86);
+  border: 1.5px solid rgba(154, 186, 240, 0.3);
+}
+.rank-pill {
+  padding: clamp(2px, 0.5cqh, 4px) clamp(8px, 0.9cqw, 12px);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: clamp(10px, 0.92cqw, 12px);
+  font-weight: 800;
+}
+.rank-pill.active {
+  background: linear-gradient(180deg, #42dcfa, #0f8bc9);
+  color: #032036;
+}
+.rank-pill:disabled { opacity: 0.4; }
+
+.rank-deadline {
+  font-size: clamp(9px, 0.9cqw, 11px);
+  font-weight: 800;
+  color: var(--cyan-hi);
+  white-space: nowrap;
+}
+.gold-mini {
+  background: linear-gradient(180deg, #ffe266, #ff9914);
+  color: #361800;
+  box-shadow: 0 2px 0 #943d00;
+}
+
+.rank-tiers-box {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  padding: clamp(5px, 0.9cqh, 8px) 10px;
+  border-radius: 10px;
+  background: rgba(255, 196, 46, 0.1);
+  border: 1.4px solid rgba(255, 219, 102, 0.38);
+}
+.tier-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(12, 18, 42, 0.85);
+  border: 1px solid rgba(255, 219, 102, 0.3);
+  font-size: clamp(9px, 0.88cqw, 11px);
+  font-weight: 800;
+  color: var(--cream);
+}
+.tier-chip b { color: var(--gold-hi); }
+
+.rank-list {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(4px, 0.75cqh, 7px);
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 206, 68, 0.55) transparent;
+}
+
+.rank-row {
+  display: flex;
+  align-items: center;
+  gap: clamp(7px, 0.95cqw, 12px);
+  padding: clamp(5px, 0.95cqh, 8px) clamp(8px, 1.1cqw, 14px);
+  border-radius: 11px;
+  background: linear-gradient(120deg, rgba(32, 43, 86, 0.82), rgba(18, 24, 52, 0.92));
+  border: 1.6px solid rgba(154, 186, 240, 0.24);
+}
+.rank-row.top-1 {
+  border-color: rgba(255, 219, 22, 0.72);
+  background: linear-gradient(120deg, rgba(108, 72, 18, 0.62), rgba(28, 28, 58, 0.92));
+}
+.rank-row.top-2 {
+  border-color: rgba(196, 222, 255, 0.65);
+  background: linear-gradient(120deg, rgba(58, 74, 112, 0.76), rgba(22, 28, 58, 0.92));
+}
+.rank-row.top-3 {
+  border-color: rgba(242, 158, 92, 0.65);
+  background: linear-gradient(120deg, rgba(96, 54, 30, 0.65), rgba(24, 26, 56, 0.92));
+}
+.rank-row.is-me {
+  box-shadow: inset 0 0 0 1.6px var(--cyan);
+}
+
+.rank-medal {
+  width: clamp(28px, 3.2cqw, 38px);
+  height: clamp(28px, 3.2cqw, 38px);
+  flex-shrink: 0;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  font-size: clamp(11px, 1.15cqw, 15px);
+  font-weight: 900;
+  background: rgba(12, 17, 38, 0.85);
+  border: 1.6px solid rgba(154, 186, 240, 0.34);
+  color: var(--muted);
+}
+.rank-row.top-1 .rank-medal { background: linear-gradient(180deg, #fff28a, #ff9d0a); border-color: #fff; color: #3d1800; }
+.rank-row.top-2 .rank-medal { background: linear-gradient(180deg, #f4f9ff, #9cb4d8); border-color: #fff; color: #16243d; }
+.rank-row.top-3 .rank-medal { background: linear-gradient(180deg, #ffd1a6, #d97736); border-color: #fff; color: #3d1800; }
+
+.rank-avatar {
+  width: clamp(30px, 6cqh, 40px);
+  height: clamp(30px, 6cqh, 40px);
+  flex-shrink: 0;
+  border-radius: 50%;
+  padding: 2px;
+  background: radial-gradient(circle at 35% 30%, #fff6c2, #ffbe3b 65%, #c96800);
+  border: 1.8px solid var(--ink);
+  overflow: hidden;
+}
+.rank-avatar .tuantuan-img { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+.rank-who { flex: 1; min-width: 0; }
+.rank-who-top { display: flex; align-items: center; gap: 6px; }
+.rank-name { font-size: clamp(11px, 1.12cqw, 14px); font-weight: 900; color: var(--cream); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-time { font-size: clamp(9px, 0.84cqw, 11px); color: var(--muted); font-weight: 700; margin-top: 1px; }
+
+.rank-score-col { text-align: right; flex-shrink: 0; }
+.rank-score-val { font-size: clamp(12px, 1.3cqw, 16px); font-weight: 900; color: var(--gold-hi); }
+.rank-score-lbl { font-size: clamp(8px, 0.8cqw, 10px); color: var(--muted); font-weight: 700; }
+
+.rank-prize-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 196, 46, 0.16);
+  border: 1.4px solid rgba(255, 219, 102, 0.45);
+  color: var(--gold-hi);
+  font-size: clamp(10px, 0.96cqw, 12px);
+  font-weight: 900;
+  flex-shrink: 0;
+}
+
+.rank-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: clamp(6px, 1.1cqh, 9px) clamp(10px, 1.2cqw, 14px);
+  border-radius: 11px;
+  background: linear-gradient(90deg, rgba(36, 214, 244, 0.14), rgba(16, 22, 48, 0.9));
+  border: 1.6px solid rgba(114, 236, 255, 0.42);
+}
+.rank-my-bar {
+  display: flex;
+  align-items: center;
+  gap: clamp(6px, 0.9cqw, 12px);
+  flex-wrap: wrap;
+  font-size: clamp(10px, 1cqw, 13px);
+  font-weight: 800;
+  color: var(--cream);
+  min-width: 0;
+}
+.rank-my-bar b { color: var(--gold-hi); }
+
+.rank-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.pager-btn {
+  width: clamp(24px, 4.4cqh, 30px);
+  height: clamp(24px, 4.4cqh, 30px);
+  border-radius: 8px;
+  background: rgba(34, 46, 88, 0.85);
+  border: 1.5px solid rgba(255, 219, 102, 0.45);
+  color: var(--gold-hi);
+  font-size: 11px;
+  font-weight: 900;
+  display: grid;
+  place-items: center;
+}
+.pager-btn:hover:not(:disabled) { filter: brightness(1.15); }
+.pager-text { font-size: clamp(10px, 0.95cqw, 12px); font-weight: 900; color: var(--muted); min-width: 38px; text-align: center; }
+
+.rank-reward-card {
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 1cqw, 12px);
+  padding: clamp(7px, 1.2cqh, 10px) clamp(10px, 1.2cqw, 14px);
+  border-radius: 12px;
+  background: linear-gradient(120deg, rgba(54, 46, 92, 0.86), rgba(20, 26, 54, 0.94));
+  border: 1.8px solid rgba(255, 219, 102, 0.48);
+}
+.rank-reward-card.claimed {
+  opacity: 0.72;
+  border-color: rgba(154, 186, 240, 0.24);
+}
+.btn-claim-gold {
+  padding: clamp(5px, 1cqh, 8px) clamp(10px, 1.2cqw, 16px);
+  border-radius: 10px;
+  border: 2px solid var(--ink);
+  background: linear-gradient(180deg, #fff185, #ff8f14);
+  color: #361800;
+  font-size: clamp(10px, 1cqw, 13px);
+  font-weight: 900;
+  box-shadow: 0 3px 0 #943d00;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.btn-claim-gold:hover:not(:disabled) { filter: brightness(1.1); transform: translateY(-1px); }
+.claimed-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(54, 230, 168, 0.2);
+  border: 1.4px solid rgba(54, 230, 168, 0.5);
+  color: #7bffca;
+  font-size: clamp(10px, 0.95cqw, 12px);
+  font-weight: 900;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 /* ==================== 升级三选一盲盒弹窗 ==================== */
 #upgrade-modal:not(.hidden) {
   display: flex;
@@ -743,4 +1052,10 @@
   .training-chips { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   .prop-chip { aspect-ratio: 1; padding: 3px; }
   .training-desc { display: none; }
+  .rank-tabs { margin-bottom: 4px; gap: 4px; }
+  .rank-tab { padding: 3px 8px; font-size: 10px; }
+  .rank-toolbar { gap: 4px; }
+  .rank-deadline { display: none; }
+  .rank-avatar { width: 24px; height: 24px; }
+  .rank-footer { padding: 4px 8px; }
 }

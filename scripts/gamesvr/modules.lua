@@ -14,7 +14,8 @@ end
 local function valid_config(mod)
     for _, name in ipairs({"CONST", "FALLBACK_BOOSTS", "SPECIES", "LEVEL_EXP", "WEAPONS", "SKILLS", "PVE_STAGES",
                            "ITEMS", "REWARDS", "SHOW_ZERO", "ENUMS", "ItemID", "BehaviorType", "CounterID",
-                           "COUNTERS", "BEHAVIOR_TYPES", "BEHAVIOR_RULES"}) do
+                           "RankBoardID", "COUNTERS", "BEHAVIOR_TYPES", "BEHAVIOR_RULES",
+                           "SERVER_CONFIG", "RANK_TIERS", "RANK_BOARDS", "RANK_PERIODS"}) do
         assert(type(rawget(mod, name)) == "table", "missing configuration " .. name)
     end
     return type(rawget(mod, "reload")) == "function"
@@ -38,6 +39,18 @@ local function valid_behavior(mod)
     for _, name in ipairs({EVENT.PLAYER_LOGIN, EVENT.LEVEL_CHANGE, EVENT.UPGRADE_CHOSEN,
                            EVENT.PVE_SETTLED, EVENT.PVP_SETTLED, EVENT.ITEMS_CHANGED}) do
         assert(mod.events and mod.events[name], "missing behavior listener " .. name)
+    end
+    return true
+end
+
+local rank_exports = exports("register_entry", "register_pvp_win", "register_reward",
+    "submit_history", "record_pvp_win", "check_due_settlements", "flush_pending",
+    "periods", "rank_list", "rewards", "claim_reward")
+local function valid_rank(mod)
+    rank_exports(mod)
+    for _, name in ipairs({EVENT.PLAYER_LOGIN, EVENT.LEVEL_CHANGE, EVENT.UPGRADE_CHOSEN,
+                           EVENT.PVE_SETTLED, EVENT.PVP_SETTLED}) do
+        assert(mod.events and mod.events[name], "missing rank listener " .. name)
     end
     return true
 end
@@ -69,7 +82,7 @@ return {
     {name = "common.async", validate = exports("run", "await", "session", "sleep",
         "cancel_session", "shutdown", "pending")},
     {name = "common.autosave", validate = exports("track", "update", "release", "flush",
-        "flush_owner", "begin_shutdown", "flush_all")},
+        "flush_owner", "wait_clean", "sync_baseline", "begin_shutdown", "flush_all")},
     {name = "gamesvr.player_base", player_key = PlayerModule.BASE, deps = {"common.autosave", "config.brawl_cfg"},
         validate = exports("new_row", "register", "find_by_account", "exists", "get", "on_player_load", "update")},
     {name = "gamesvr.player_fighter", player_key = PlayerModule.FIGHTER, deps = {"common.async", "common.autosave", "config.brawl_cfg"},
@@ -78,7 +91,8 @@ return {
         validate = exports("new_init_rows", "on_player_load", "get", "has", "add")},
     {name = "gamesvr.player_items", player_key = PlayerModule.ITEMS,
         deps = {"common.async", "common.autosave", "config.brawl_cfg"},
-        validate = exports("on_player_load", "get", "list", "check", "grant", "spend", "exchange", "reward", "battle")},
+        validate = exports("on_player_load", "get", "list", "check", "grant", "spend", "exchange", "reward", "battle",
+            "is_claim_busy", "defer_release", "claim_rank_gold")},
     {name = "gamesvr.player_counters", player_key = PlayerModule.COUNTERS,
         deps = {"gamesvr.player_items", "common.async", "common.autosave", "config.brawl_cfg"},
         validate = exports("on_player_load", "on_player_day", "get", "list", "check", "use")},
@@ -98,7 +112,10 @@ return {
         deps = {"gamesvr.player_base", "gamesvr.player_fighter", "gamesvr.player_arsenal", "gamesvr.brawl_engine",
             "gamesvr.player_items", "gamesvr.player_counters"},
         validate = valid_pvp},
-    {name = "gamesvr.handler", deps = {"gamesvr.brawl", "gamesvr.pvp"}, validate = valid_handlers},
+    {name = "gamesvr.rank", player_key = PlayerModule.RANK,
+        deps = {"common.async", "config.brawl_cfg", "gamesvr.player_base", "gamesvr.player_fighter", "gamesvr.player_items"},
+        validate = valid_rank},
+    {name = "gamesvr.handler", deps = {"gamesvr.brawl", "gamesvr.pvp", "gamesvr.rank"}, validate = valid_handlers},
     {name = "gamesvr.monitor", deps = {"gamesvr.player"},
         validate = exports("on_start", "snapshot", "dump", "on_minute", "on_shutdown")},
 }

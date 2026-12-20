@@ -255,6 +255,56 @@
         <div id="record-list" class="record-stack"></div>
       </div>
 
+      <!-- 面板：单服排行榜与周期发奖 -->
+      <div id="panel-rank" class="drawer-panel hidden">
+        <div id="rank-tabs" class="rank-tabs" role="tablist" aria-label="排行榜切换">
+          <button type="button" class="rank-tab active" data-rank-tab="1">🔥 战力榜</button>
+          <button type="button" class="rank-tab" data-rank-tab="2">⭐ 等级榜</button>
+          <button type="button" class="rank-tab" data-rank-tab="3">🥊 踢馆榜</button>
+          <button type="button" class="rank-tab" data-rank-tab="4">⚔️ 乐斗周榜</button>
+          <button type="button" class="rank-tab rewards-tab" data-rank-tab="rewards">
+            🎁 我的奖单<span id="rank-my-dot" class="inline-red-dot hidden">0</span>
+          </button>
+        </div>
+
+        <div id="rank-board-view" class="rank-board-view">
+          <div class="rank-toolbar">
+            <div class="rank-toolbar-left">
+              <select id="rank-period-select" class="rank-period-select" aria-label="选择期次"></select>
+              <div class="rank-view-switch">
+                <button id="btn-rank-live" class="rank-pill active" type="button">实时榜</button>
+                <button id="btn-rank-settled" class="rank-pill" type="button">获奖名单</button>
+              </div>
+              <span id="rank-deadline" class="rank-deadline"></span>
+            </div>
+            <div class="rank-toolbar-right">
+              <button id="btn-rank-tiers" class="mini-action gold-mini" type="button">🏅 奖励预览</button>
+              <button id="btn-rank-refresh" class="mini-action" type="button">🔄 刷新</button>
+            </div>
+          </div>
+
+          <div id="rank-tiers-box" class="rank-tiers-box hidden"></div>
+          <div id="rank-list" class="rank-list" aria-live="polite"></div>
+
+          <div class="rank-footer">
+            <div id="rank-my-bar" class="rank-my-bar"></div>
+            <div class="rank-pager">
+              <button id="btn-rank-prev" class="pager-btn" type="button" aria-label="上一页">◀</button>
+              <span id="rank-page-text" class="pager-text">1 / 1</span>
+              <button id="btn-rank-next" class="pager-btn" type="button" aria-label="下一页">▶</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="rank-rewards-view" class="rank-rewards-view hidden">
+          <div class="drawer-subbar">
+            <span>离线获奖自动保留至手动领取 · 金币直充背包</span>
+            <button id="btn-rank-rewards-refresh" class="mini-action" type="button">🔄 刷新奖单</button>
+          </div>
+          <div id="rank-reward-list" class="record-stack" aria-live="polite"></div>
+        </div>
+      </div>
+
       <!-- 面板：道场试招 -->
       <div id="panel-training" class="drawer-panel hidden">
         <div class="drawer-subbar">
@@ -313,6 +363,14 @@
           </span>
           <span id="revenge-dot" class="dock-badge red hidden">0</span>
           <span class="dock-label">战报</span>
+        </button>
+
+        <button id="nav-rank" class="dock-item auth-only hidden" data-drawer="rank" type="button">
+          <span class="dock-circle rank">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 5h-2V3H7v2H5a2 2 0 0 0-2 2v1a5 5 0 0 0 4 4.9A6 6 0 0 0 11 16.9V19H8v2h8v-2h-3v-2.1a6 6 0 0 0 4-4A5 5 0 0 0 21 8V7a2 2 0 0 0-2-2zM5 8V7h2v3.8A3 3 0 0 1 5 8zm14 0a3 3 0 0 1-2 2.8V7h2v1z"/></svg>
+          </span>
+          <span id="rank-dot" class="dock-badge red hidden">0</span>
+          <span class="dock-label">排行</span>
         </button>
 
         <!-- 游客与登录通用图标 -->

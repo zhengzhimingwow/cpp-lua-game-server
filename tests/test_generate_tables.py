@@ -64,6 +64,12 @@ REPLACE INTO `s_sample` (`label`, `item_id`) VALUES
         self.assertIn("add(TableStore<DUserItem>::Snapshot())", out)
         self.assertIn("add(TableStore<DUserCounter>::Snapshot())", out)
         self.assertIn("add(TableStore<DUserBehavior>::Snapshot())", out)
+        self.assertIn("struct DRankEntry {", out)
+        self.assertIn("struct DRankPvpWin {", out)
+        self.assertIn("struct DRankReward {", out)
+        self.assertNotIn("add(TableStore<DRankEntry>", out)
+        self.assertNotIn("add(TableStore<DRankPvpWin>", out)
+        self.assertNotIn("add(TableStore<DRankReward>", out)
         self.assertIn('FROM `d_user_item` WHERE `user_id` = ? AND `item_id` = ?"', out)
         self.assertNotIn("add(TableStore<DUserArsenal>", out)
         base = out.split("struct DUser {")[1].split("\n};")[0]
@@ -100,7 +106,9 @@ REPLACE INTO `s_sample` (`label`, `item_id`) VALUES
             for token in ("kInsert", "kWritable", "kShard", "kSelectPage", "SELECT *"):
                 self.assertNotIn(token, block)
         self.assertIn('FROM `game_cfg_db`.`s_reward` ORDER BY `reward_id`, `item_id`"', out)
-        types = ", ".join(f"Table<{row}>" for _, row, _ in tables) + ", Table<SCounterPeriod>, Table<SReward>, Table<SBehaviorType>, Table<SBehaviorRule>, Table<SBehaviorPeriod>"
+        types = (", ".join(f"Table<{row}>" for _, row, _ in tables)
+                 + ", Table<SCounterPeriod>, Table<SReward>, Table<SBehaviorType>, Table<SBehaviorRule>, Table<SBehaviorPeriod>"
+                 + ", Table<SServerConfig>, Table<SRankBoard>, Table<SRankPeriod>, Table<SRankRewardTier>")
         self.assertIn(f"using ConfigTables = std::tuple<{types}>;", out)
 
     def test_config_composite_key(self):

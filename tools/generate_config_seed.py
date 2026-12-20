@@ -9,7 +9,12 @@ import sys
 from generate_tables import parse, require
 
 
-ENUM_TABLES = {"s_item": "ItemID", "s_counter": "CounterID", "s_behavior_type": "BehaviorType"}
+ENUM_TABLES = {
+    "s_item": "ItemID",
+    "s_counter": "CounterID",
+    "s_behavior_type": "BehaviorType",
+    "s_rank_board": "RankBoardID",
+}
 
 
 def lua_enums(db, tables):

@@ -43,6 +43,7 @@ protoc -I proto --csharp_out=build/client-csharp proto/client/*.proto
 | `C2S_CounterList`（2303） | `S2C_CounterList`（2304） | 查询本人的 `counter_id`。共享额度可省略 `scope_ids`，独立额度传 1 到 100 个不重复的正整数 ID。返回周期类型、期号、服务器时间、重置时间、免费与付费上限、单价和各对象已用及剩余次数 |
 | `C2S_DevLogin`（2001） | `S2C_DevLogin`（2002） | 传入正整数 `server_id` 和 `account`。新账号还需传入 `name`，服务端自动创建小象团团并返回 `is_new_user` 和 `profile`。重登时可省略 `name` |
 | 角色与战斗请求（2101~2207） | 对应 `S2C_*`（2102~2208） | 定义在 [brawl.proto](../proto/client/brawl.proto)。PVE、异步 PvP 和复仇共用 `2205` 查询最近 30 条战报，`2207` 按 `replay_id` 取完整回放，满 7 天返回 `ERROR_REPLAY_NOT_FOUND`。详见[历史回放与过期清理](BRAWL_MVP_DESIGN.md#历史回放与过期清理) |
+| 单服排行榜与领奖（2401~2407） | 对应 `S2C_*`（2402~2408） | 定义在 [rank.proto](../proto/client/rank.proto)。`2401` 查可看榜单与期次、`2403` 分页查实时/获奖榜与本人名次（支持 `board_ver` 去重）、`2405` 查个人奖单与未领总数、`2407` 按 `(board_id, period_id)` 原子领金币。业务错误码为 `230~235`，详见[单服排行榜与排名奖励](RANK_DESIGN.md) |
 | 任意请求失败 | `S2C_Error`（1） | `request_id` 是触发错误的消息号，`code` 使用共享枚举。当前没有请求流水号，无法区分同号并发请求 |
 
 [玩法次数](COUNTERS.md)由服务器核算。`C2S_PveChallenge.confirmed_cost` 仅用于确认付费物品 ID 和数量。额度不足、未确认或价格变化、物品不足和活动未开放分别返回 220、221、222、223。`PvpTarget.period_attacked` 与 `period_limit` 表示当前周期已挑战次数与上限。所有时间戳字段 `reset_at`、`server_time` 均为 Unix 秒。

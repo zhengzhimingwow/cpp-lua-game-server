@@ -37,4 +37,12 @@ enum ErrorCode {
   ERROR_COUNTER_CONFIRM = 221;     // 需要确认消耗或价格已变化。
   ERROR_COUNTER_COST = 222;        // 付费次数所需的物品不足。
   ERROR_COUNTER_INACTIVE = 223;    // 当前不在活动期内。
+
+  // 230~239：单服排行榜与周期发奖
+  ERROR_RANK_NOT_FOUND = 230;      // 排行榜或指定期次不存在。
+  ERROR_RANK_NOT_SETTLED = 231;    // 该期尚未结算，暂无获奖名单。
+  ERROR_RANK_REWARD_NOT_FOUND = 232; // 该期没有可领取的排名奖励。
+  ERROR_RANK_REWARD_CLAIMED = 233; // 该期排名奖励已领取。
+  ERROR_RANK_GOLD_OVERFLOW = 234;  // 金币将超出持有上限，请先消耗后再领取。
+  ERROR_RANK_SETTLING = 235;       // 该期正在结算中，请稍后重试。
 }

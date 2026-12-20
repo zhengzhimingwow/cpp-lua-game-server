@@ -1,0 +1,131 @@
+syntax = "proto3";
+
+package game.client;
+
+// ============================================================================
+// 单服排行榜与周期发奖协议（2401~2408）
+// 客户端不可传区服、UID、分数、时间、名次或奖励金额，均由服务端基于会话决定。
+// ============================================================================
+
+enum RankPeriodStatus {
+  RANK_STATUS_UNSPECIFIED = 0;
+  RANK_STATUS_ACTIVE = 1;    // 进行中
+  RANK_STATUS_SETTLING = 2;  // 结算中
+  RANK_STATUS_SETTLED = 3;   // 已结算
+  RANK_STATUS_UPCOMING = 4;  // 未开始
+}
+
+message RankRewardTier {
+  int32 rank_from = 1;
+  int32 rank_to = 2;
+  int64 gold = 3;
+}
+
+message RankPeriodInfo {
+  int32 board_id = 1;
+  int64 period_id = 2;
+  string board_name = 3;
+  int32 score_type = 4;        // 1=历史最高战力 2=历史最高等级 3=历史最高通关 4=乐斗周榜有效胜场
+  int64 min_score = 5;
+  int64 start_at = 6;          // 活动开始时间戳(秒，含)；0 表示常驻实时榜无奖励期
+  int64 end_at = 7;            // 活动结束时间戳(秒，不含)
+  int32 status = 8;            // RankPeriodStatus
+  int32 top_n = 9;
+  bool has_unclaimed_reward = 10;
+}
+
+message RankEntry {
+  int32 rank_no = 1;
+  int64 user_id = 2;
+  string name = 3;
+  int32 species_id = 4;
+  int32 level = 5;
+  int64 score = 6;
+  int64 reached_at = 7;
+  int64 gold = 8;              // 实时榜为预计金币，获奖榜为固定奖单金币
+}
+
+message RankMyStatus {
+  bool ranked = 1;             // 是否满足门槛并上榜（前 100 名以外仍为 true 并返回准确名次）
+  int32 rank_no = 2;           // 0 表示未上榜
+  int64 score = 3;
+  int64 reached_at = 4;
+  int64 reward_gold = 5;       // 预计或固定可得金币
+  int64 claimed_at = 6;        // >0 表示本期已领（仅已结算获奖榜有值）
+}
+
+message RankRewardRecord {
+  int32 board_id = 1;
+  int64 period_id = 2;
+  string board_name = 3;
+  int32 score_type = 4;
+  int32 rank_no = 5;
+  int64 score = 6;
+  int64 reached_at = 7;
+  int64 gold = 8;
+  int64 claimed_at = 9;        // 0=待领 >0=已领时间戳
+  int64 end_at = 10;
+}
+
+// 2401 / 2402：查询本服所有可查看的榜单与期次（支持同类多期并行）
+message C2S_RankPeriods {}
+
+message S2C_RankPeriods {
+  repeated RankPeriodInfo periods = 1;
+  int32 unclaimed_count = 2;
+  int64 server_time = 3;
+}
+
+// 2403 / 2404：分页查询实时榜或已结算获奖榜（每页固定 20 条，前 100 名）
+message C2S_RankList {
+  int32 board_id = 1;
+  int64 period_id = 2;         // 0 表示当前活跃期或最近一期
+  bool settled_view = 3;       // false=实时榜 true=获奖名单
+  int32 page = 4;              // 从 1 开始
+  int64 board_ver = 5;         // 实时榜翻页校验版本；变化时服务端自动回到第 1 页
+}
+
+message S2C_RankList {
+  int32 board_id = 1;
+  int64 period_id = 2;
+  bool settled_view = 3;
+  string board_name = 4;
+  int32 score_type = 5;
+  int64 min_score = 6;
+  int64 start_at = 7;
+  int64 end_at = 8;
+  int32 status = 9;
+  int64 board_ver = 10;
+  int32 page = 11;
+  int32 page_size = 12;
+  int32 total_entries = 13;
+  repeated RankEntry entries = 14;
+  RankMyStatus my_status = 15;
+  repeated RankRewardTier tiers = 16;
+  int64 server_time = 17;
+}
+
+// 2405 / 2406：分页查询本人所有排行榜待领与已领奖单
+message C2S_RankRewards {
+  int32 page = 1;
+  int32 page_size = 2;
+}
+
+message S2C_RankRewards {
+  repeated RankRewardRecord records = 1;
+  int32 total = 2;
+  int32 unclaimed_count = 3;
+  int32 page = 4;
+  int32 page_size = 5;
+}
+
+// 2407 / 2408：手动领取指定榜单指定期的金币奖励
+message C2S_ClaimRankReward {
+  int32 board_id = 1;
+  int64 period_id = 2;
+}
+
+message S2C_ClaimRankReward {
+  RankRewardRecord record = 1;
+  int64 gold_balance = 2;
+}

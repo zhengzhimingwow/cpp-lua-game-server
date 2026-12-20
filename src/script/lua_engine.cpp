@@ -62,6 +62,7 @@ bool LuaEngine::Init(const std::string& script_dir,
         return false;
     }
     luaL_openlibs(L_);
+    rank_store_ = std::make_unique<game::core::RankBoardStore>();
     if (db) InitDatabase(*db);
     configs_ = std::make_shared<game::db::ConfigManager>();
     if (!configs_->Init(db)) {
@@ -137,6 +138,7 @@ void LuaEngine::Shutdown() {
     OnShutdown();
     configs_.reset();
     db_.reset();  // 初始化中途失败时，尚未派发的数据库回调随旧 VM 一起失效
+    rank_store_.reset();
     if (timers_) {
         for (const auto& [tid, ref] : timer_refs_) {
             timers_->Cancel(tid);
@@ -190,6 +192,19 @@ void LuaEngine::RegisterCppModule() {
         {"db_insert_battle_replay",   &LuaEngine::L_DbInsertBattleReplay},
         {"db_load_battle_replay",     &LuaEngine::L_DbLoadBattleReplay},
         {"db_prune_battle_history",   &LuaEngine::L_DbPruneBattleHistory},
+        {"rank_upsert",               &LuaEngine::L_RankUpsert},
+        {"rank_get",                  &LuaEngine::L_RankGet},
+        {"rank_page",                 &LuaEngine::L_RankPage},
+        {"rank_top",                  &LuaEngine::L_RankTop},
+        {"rank_stats",                &LuaEngine::L_RankStats},
+        {"rank_clear",                &LuaEngine::L_RankClear},
+        {"db_rank_upsert_entry",      &LuaEngine::L_DbRankUpsertEntry},
+        {"db_rank_insert_pvp_win",    &LuaEngine::L_DbRankInsertPvpWin},
+        {"db_rank_insert_rewards",    &LuaEngine::L_DbRankInsertRewards},
+        {"db_rank_load_period_rewards",&LuaEngine::L_DbRankLoadPeriodRewards},
+        {"db_rank_ensure_gold_row",   &LuaEngine::L_DbRankEnsureGoldRow},
+        {"db_rank_claim_reward",      &LuaEngine::L_DbRankClaimReward},
+        {"db_rank_verify_claim",      &LuaEngine::L_DbRankVerifyClaim},
         {"snapshot_tables",           &LuaEngine::L_SnapshotTables},
         {"db_load_record",   &LuaEngine::L_DbLoadRecord},
         {"db_save_record",   &LuaEngine::L_DbSaveRecord},

@@ -150,3 +150,36 @@ REPLACE INTO `s_behavior_rule` (`rule_id`, `name`, `type_id`, `mode`, `value_fie
 REPLACE INTO `s_behavior_period` (`schedule_id`, `period_id`, `start_at`, `end_at`) VALUES
 (1, 202612, 1796054400, 1798732800),
 (1, 202701, 1798732800, 1801411200);
+
+-- 13. 区服开服时间（0=默认兜底，北京时间 2026-12-20 00:00:00）
+REPLACE INTO `s_server_config` (`server_id`, `open_at`) VALUES
+(0, 1797696000),
+(1, 1797696000);
+
+-- 14. 单服排行榜系列定义（前三类保留历史最高纪录，乐斗周榜每周一零点清零结算）
+REPLACE INTO `s_rank_board` (`board_id`, `code`, `name`, `score_type`, `min_score`, `schedule_type`, `reward_tier_id`, `top_n`, `enabled`) VALUES
+(1, 'POWER',      '战力榜',   1, 600, 1, 1, 100, 1),
+(2, 'LEVEL',      '等级榜',   2,   2, 1, 1, 100, 1),
+(3, 'PVE',        '踢馆榜',   3,   1, 1, 1, 100, 1),
+(4, 'PVP_WEEKLY', '乐斗周榜', 4,   1, 2, 2, 100, 1);
+
+-- 15. 开服固定期次（左闭右开：start_day=1, end_day=7 即开服第1天00:00到第8天00:00）
+REPLACE INTO `s_rank_period` (`board_id`, `period_id`, `start_day`, `end_day`, `start_at`, `end_at`, `min_score`, `reward_tier_id`) VALUES
+(1, 1, 1, 7, 0, 0, 0, 0),
+(2, 1, 1, 3, 0, 0, 0, 0),
+(3, 1, 1, 5, 0, 0, 0, 0);
+
+-- 16. 排行榜奖励档位（1~100 连续、不重叠、金额为正）
+REPLACE INTO `s_rank_reward_tier` (`tier_id`, `rank_from`, `rank_to`, `gold`) VALUES
+(1,  1,   1, 3000),
+(1,  2,   2, 2000),
+(1,  3,   3, 1500),
+(1,  4,  10, 1000),
+(1, 11,  50,  500),
+(1, 51, 100,  200),
+(2,  1,   1, 1500),
+(2,  2,   2, 1000),
+(2,  3,   3,  750),
+(2,  4,  10,  500),
+(2, 11,  50,  250),
+(2, 51, 100,  100);

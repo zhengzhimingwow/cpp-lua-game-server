@@ -27,8 +27,17 @@ local BehaviorType = {
     UPGRADE = 6,
 }
 
+---@enum RankBoardID
+local RankBoardID = {
+    POWER = 1,
+    LEVEL = 2,
+    PVE = 3,
+    PVP_WEEKLY = 4,
+}
+
 return {
     ItemID = ItemID,
     CounterID = CounterID,
     BehaviorType = BehaviorType,
+    RankBoardID = RankBoardID,
 }

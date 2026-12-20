@@ -219,7 +219,7 @@ C++ 启动时建立消息号与类型的映射，向 Lua 导出 `cpp.MessageId` 
 ### 4.3 关于 Redis 的克制原则
 
 * **默认架构（两层最简）**：核心持久化直接采用 **`GameSvr 进程内存 ↔ DBProxy ↔ MySQL`**，不引入 Redis 作为玩家数据中间缓存层，避免维护三层状态一致性带来的隐蔽回档 Bug 和高昂内存成本。
-* [单服排行榜](RANK_DESIGN.md)计划由 GameSvr 在内存维护名次，MySQL 保存达成顺序和奖单。跨服排行、分布式锁和跨服在线路由表可按需使用 Redis。共享道具的跨进程请求统一使用 gRPC，Redis Streams 仅可选用于提交后的变更通知。交易结果以所属 GameSvr 持久化的流水为准。
+* [单服排行榜](RANK_DESIGN.md)由 GameSvr 主线程基于 C++ `Boost.MultiIndex` 维护单服内存名次，MySQL 持久化历史达成顺序、周榜有效首胜与固定奖单。跨服排行、分布式锁和跨服在线路由表可按需使用 Redis。共享道具的跨进程请求统一使用 gRPC，Redis Streams 仅可选用于提交后的变更通知。交易结果以所属 GameSvr 持久化的流水为准。
 * **异常退出风险**包括等待定时器、排队和重试期间尚未确认的进度。180 至 240 秒是正常情况下的首次存盘延时，故障时等待时间可能更长。不能接受回档的操作需单独设计持久化与恢复流程。
 
 ### 4.4 GameSvr 与 World 的数据库访问约定
@@ -748,9 +748,9 @@ cpp-lua-game-server/
 * **单服排行榜与排名奖励**
   * [x] 完成[四种榜单与奖励设计](RANK_DESIGN.md)，单独验证同分排序、名次查询与金币领取 SQL
   * [x] 确定历史最高值和同类多期规则，独立验证只在创新高时写榜、整期发奖和跨期领取
-  * [ ] 实现单服索引与三张业务表，接入历史最高战力、等级、踢馆进度和每周 PvP 首胜计分
-  * [ ] 接入同类多期配置、截止补结、整期奖单写入、按期领取和在线物品同步
-  * [ ] 同步实现客户端协议、Lua 处理器和 H5 榜单，覆盖同秒达分、离线获奖、重启与并发领取
+  * [x] 实现单服索引与三张业务表，接入历史最高战力、等级、踢馆进度和每周 PvP 首胜计分
+  * [x] 接入同类多期配置、截止补结、整期奖单写入、按期领取和在线物品同步
+  * [x] 同步实现客户端协议、Lua 处理器和 H5 榜单，覆盖同秒达分、离线获奖、重启与并发领取
 * **Milestone 3：多进程组网（Gateway + GameSvr + 子 World）与协程化 RPC**
   * [x] 定义 World 向 GameSvr 查询和变更共享道具的 gRPC 协议
   * [ ] 生成 C++ gRPC 代码，接入异步服务端、客户端、主线程派发与超时处理
@@ -1343,3 +1343,18 @@ Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，新增�
 ### 清理前端「街头」文案与重制标题 Logo
 
 **2026-12-20 · H5 文案与美术。** 移除 [tools/web_client/](../tools/web_client/) 下全部「街头」文案（页面标题与品牌统一为《小象大乐斗》，主按钮改为「开始冒险 / 闯关踢馆」，同步更新浮窗标题、提示语、错误文案与关主标签），并重制透明通道 [title.webp](../tools/web_client/tuantuan/title.webp) 标题图（`小象大乐斗`）。Chrome 回归测试、实机截图与 ECS 公网直连核对全部通过。
+
+### 单服排行榜与周期发奖落地
+
+**2026-12-20 · 全栈（SQL + C++ + Proto + Lua + H5）。** 按 [单服排行榜与排名奖励](RANK_DESIGN.md) 完整实现四类榜单（战力榜、等级榜、踢馆榜历史最高值，乐斗周榜按自然日单对手首胜累计）、同类多期重叠发奖与离线金币领奖闭环：
+
+* **数据库与静态配置**：在 [sql/init.sql](../sql/init.sql) 新增 `d_rank_entry`、`d_rank_pvp_win`、`d_rank_reward`（`game_svr_db`）与 `s_server_config`、`s_rank_board`、`s_rank_period`、`s_rank_reward_tier`（`game_cfg_db`），在 [sql/cfg_seed.sql](../sql/cfg_seed.sql) 写入开服 1~7/1~3/1~5 天期次与两套 1~100 名连续奖励档，并在 [generate_config_seed.py](../tools/generate_config_seed.py) 导出 `RankBoardID` 枚举；本机开发库已直接同步建表与配置初值（13 张业务表、16 张配置表）。
+* **C++ 内存索引与原子 SQL**：新增 [rank_index.{h,cpp}](../src/core/rank_index.h)（`boost::multi_index_container` 维护 `hashed_unique(user_id)` 与 `ranked_unique(score DESC, reached_at ASC, reach_seq ASC, user_id ASC)`，O(log N) 查本人名次与门槛计数、O(log N + K) 分页，`TopBefore(end_at)` 支持重启补结），所有权归 `LuaEngine`（热更不丢榜）。[lua_db.cpp](../src/script/lua_db.cpp) 实现启动分页预载、`RankSqlBuilder::BatchInsertRewards(1..100)` 单语句多行参数化整期发奖，以及单条自动提交多表 `UPDATE d_user_item JOIN d_rank_reward` 原子加金币与回读核对。
+* **协议与 Lua 业务**：新增 [proto/client/rank.proto](../proto/client/rank.proto)，在 [messages.proto](../proto/client/messages.proto) 登记 `2401~2408`、在 [errors.proto](../proto/client/errors.proto) 新增 `230~235`。[rank.lua](../scripts/gamesvr/rank.lua) 实现单调时钟/顺序号保护、结算围栏与延迟高分队列、空榜处理、重登红点与热更保留；[autosave.lua](../scripts/common/autosave.lua) 新增 `wait_clean / sync_baseline`，[player_items.lua](../scripts/gamesvr/player_items.lua) 与 [player.lua](../scripts/gamesvr/player.lua) 实现按 UID 串行的独立领奖协程（断线仅取消回包，核对完成前阻止释放和重登、暂缓金币变更并同步内存基线）。
+* **H5 商业排行榜浮窗**：在 [proto_codec.js](../tools/web_client/proto_codec.js)、[index.html](../tools/web_client/index.html)、[lobby.css](../tools/web_client/lobby.css) 与 [app.js](../tools/web_client/app.js) 新增底部「🏆 排行」图标与未领红点、全屏覆盖式排行榜子浮窗（四类榜 +「🎁 我的奖单」、期次切换、实时/获奖名单切换、倒计时、奖励档位预览、分页、固定本人名次条含第 101 名及一键领币，保留 64 位精度并串行查榜，支持战斗/领悟期间实时增量刷新）。
+
+| 验证 | 结果 |
+| --- | --- |
+| Debug 构建与 CTest | 17/17 通过（新增 `rank_index` Boost.MultiIndex 单测与 `rank_system` 覆盖同秒先到、降战力保纪录、3/4·10/11·50/51·100/101 边界同分、同类多期重叠结算、PvP 首胜全边界、空榜、热更、余额溢出及配置热更拒绝） |
+| 临时 MySQL + 真 WebSocket E2E | `test_rank_e2e.py` 与 `test_game_config.py` 全通过，验证真实创角/踢馆/PvP 上榜、跨截止重启补结、`d_rank_reward` 入库、红点、原子领币、重复领币拒收、零金币账号自动补行领币与战后 `autosave` 增量不覆盖 |
+| H5 回归与视觉验收 | `npm test --prefix tools/tuantuan` 通过；Chrome 实机完成 `1280×720`（底栏红点、实时榜、已结算一键领币、我的奖单与领币即时反馈）及 `660×320` 移动端横屏截图验收，零报错零遮挡 |

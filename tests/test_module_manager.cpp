@@ -30,9 +30,17 @@ int main(int argc, char** argv) {
     if (argc == 2) {
         const std::string_view suite(argv[1]);
         CHECK(suite == "--players" || suite == "--events" || suite == "--monitor" ||
-              suite == "--items" || suite == "--counters" || suite == "--behavior");
+              suite == "--items" || suite == "--counters" || suite == "--behavior" ||
+              suite == "--rank");
         unsetenv("GAME_SERVER_IDS");
         CHECK(engine.Init(SCRIPT_DIR, "main.lua", nullptr, &timers));
+        if (suite == "--rank") {
+            Run(engine.State(), "dofile('" TEST_SCRIPT_DIR "/test_rank.lua')");
+            CHECK(engine.OnShutdown());
+            engine.Shutdown();
+            std::puts("=== ALL RANK TESTS PASSED ===");
+            return 0;
+        }
         if (suite == "--behavior") {
             Run(engine.State(), "dofile('" TEST_SCRIPT_DIR "/test_player_behavior.lua')");
             CHECK(engine.OnShutdown());

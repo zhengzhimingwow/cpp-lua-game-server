@@ -34,6 +34,11 @@ const DRAWERS = {
     },
   },
   records: { emblem: "📜", title: "战报与复仇", meta: () => `最近 ${state.records.length} 场` },
+  rank: {
+    emblem: "🏆",
+    title: "单服排行榜 · 周期发奖",
+    meta: () => (state.rankUnclaimed > 0 ? `有 ${state.rankUnclaimed} 份待领金币` : "同分先到者排前"),
+  },
   training: { emblem: "🎯", title: "道场试招 · 道具演武", meta: () => "15 件搞笑趣味道具" },
   guide: { emblem: "📖", title: "十霸图鉴", meta: () => "登录后逐关挑战" },
 };
@@ -58,6 +63,19 @@ const state = {
   records: [],
   pendingRevengeCount: 0,
   lastPracticeId: 0,
+  rankPeriods: [],
+  rankUnclaimed: 0,
+  rankTab: "1",          // "1"|"2"|"3"|"4"|"rewards"
+  rankBoardId: 1,
+  rankPeriodId: 0n,
+  rankSettledView: false,
+  rankPage: 1,
+  rankBoardVer: 0n,
+  rankListData: null,
+  rankRewards: [],
+  rankListInFlight: false,
+  rankListDirty: false,
+  rankClaimPending: false,
 };
 
 let director = null;
@@ -93,6 +111,8 @@ const sock = new GameSocket({
     state.loginPending = false;
     state.battlePending = false;
     state.upgradePending = false;
+    state.rankListInFlight = false;
+    state.rankClaimPending = false;
     const msg = ERROR_CODE[err.code] || `错误码 ${err.code}`;
     toast(msg, "error");
     if (state.profile && [220, 221, 222].includes(err.code)) refreshStageUses();
@@ -112,6 +132,7 @@ const sock = new GameSocket({
       openUpgradeModalIfNeeded();
       sock.send("C2S_BattleRecordList", {});
       sock.send("C2S_ItemList", {});
+      sock.send("C2S_RankPeriods", {});
       refreshStageUses();
     } else if (name === "S2C_CounterList" && payload.counter_id === 1) {
       state.stageUses = new Map(payload.usages.map(u => [Number(u.scope_id), u]));
@@ -144,6 +165,9 @@ const sock = new GameSocket({
       } else {
         $("upgrade-modal").classList.add("hidden");
       }
+      if (state.activeDrawer === "rank" && state.rankTab !== "rewards") {
+        requestRankList(true);
+      }
     } else if (name === "S2C_PvpTargetList") {
       state.pvpTargets = payload.targets || [];
       state.pvpNextRefreshAt = Number(payload.next_refresh_at || 0);
@@ -157,6 +181,62 @@ const sock = new GameSocket({
     } else if (name === "S2C_GetBattleReplay") {
       state.battlePending = false;
       await handleReplayPlayback(payload.replay);
+    } else if (name === "S2C_RankPeriods") {
+      state.rankPeriods = payload.periods || [];
+      state.rankUnclaimed = payload.unclaimed_count || 0;
+      renderRankBadges();
+      syncRankPeriodSelect();
+      if (state.activeDrawer === "rank" && state.rankTab !== "rewards") {
+        requestRankList(false);
+      }
+      refreshDrawerMeta();
+    } else if (name === "S2C_RankList") {
+      state.rankListInFlight = false;
+      if (state.rankListDirty) {
+        state.rankListDirty = false;
+        requestRankList(false);
+        return;
+      }
+      if (payload.unchanged && state.rankListData &&
+          state.rankListData.board_id === payload.board_id &&
+          state.rankListData.period_id === payload.period_id &&
+          state.rankListData.settled_view === payload.settled_view &&
+          state.rankListData.page === payload.page) {
+        state.rankListData = {
+          ...state.rankListData,
+          status: payload.status,
+          server_time: payload.server_time,
+          my_status: payload.my_status || state.rankListData.my_status,
+        };
+        renderRankList(state.rankListData);
+      } else {
+        state.rankListData = payload;
+        state.rankBoardId = payload.board_id;
+        state.rankPeriodId = payload.period_id;
+        state.rankSettledView = payload.settled_view;
+        state.rankPage = payload.page;
+        state.rankBoardVer = payload.board_ver;
+        renderRankList(payload);
+      }
+    } else if (name === "S2C_RankRewards") {
+      state.rankRewards = payload.records || [];
+      state.rankUnclaimed = payload.unclaimed_count || 0;
+      renderRankBadges();
+      renderRankRewards();
+      refreshDrawerMeta();
+    } else if (name === "S2C_ClaimRankReward") {
+      state.rankClaimPending = false;
+      sfx.play("levelup");
+      const rec = payload.record;
+      toast(`🎉 领取成功！获得 ${rec.gold.toString()} 金币！`, "success");
+      $("top-gold").textContent = payload.gold_balance.toString();
+      sock.send("C2S_ItemList", {});
+      sock.send("C2S_RankPeriods", {});
+      if (state.rankTab === "rewards") {
+        sock.send("C2S_RankRewards", { page: 1, page_size: 30 });
+      } else {
+        requestRankList(false);
+      }
     }
   },
 });
@@ -230,6 +310,12 @@ function openDrawer(name) {
   else if (name === "bag") sock.send("C2S_ItemList", {});
   else if (name === "pvp") sock.send("C2S_PvpTargetList", { refresh: false });
   else if (name === "records") sock.send("C2S_BattleRecordList", {});
+  else if (name === "rank") {
+    sock.send("C2S_RankPeriods", {});
+    if (state.rankTab === "rewards") {
+      sock.send("C2S_RankRewards", { page: 1, page_size: 30 });
+    }
+  }
 }
 
 function closeDrawer() {
@@ -373,6 +459,252 @@ function renderRevengeBadge() {
   } else {
     dot.classList.add("hidden");
   }
+}
+
+// ==================== 🏆 单服排行榜与周期发奖渲染 ====================
+const RANK_SCORE_LABELS = {
+  1: "历史最高战力",
+  2: "历史最高等级",
+  3: "最高通关关卡",
+  4: "本周有效胜场",
+};
+
+function renderRankBadges() {
+  const n = state.rankUnclaimed || 0;
+  for (const id of ["rank-dot", "rank-my-dot"]) {
+    const el = $(id);
+    if (!el) continue;
+    if (n > 0) {
+      el.textContent = String(n);
+      el.classList.remove("hidden");
+    } else {
+      el.classList.add("hidden");
+    }
+  }
+}
+
+function formatRankTime(ts) {
+  const n = Number(ts || 0);
+  if (n <= 0) return "--";
+  const d = new Date(n * 1000);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function formatDeadline(status, startAt, endAt, now) {
+  if (status === 3) return "已结算 · 可查获奖名单";
+  if (status === 2) return "结算中...";
+  if (Number(endAt || 0) <= 0) return "常驻历史榜";
+  const left = Math.max(0, Number(endAt) - Number(now));
+  const days = Math.floor(left / 86400);
+  const hrs = Math.floor((left % 86400) / 3600);
+  const mins = Math.floor((left % 3600) / 60);
+  if (status === 4) {
+    const toStart = Math.max(0, Number(startAt) - Number(now));
+    return `未开始 · ${Math.ceil(toStart / 3600)}h后开榜`;
+  }
+  return days > 0 ? `距截止 ${days}天${hrs}小时` : `距截止 ${hrs}小时${mins}分`;
+}
+
+function periodsForBoard(bid) {
+  return state.rankPeriods.filter(p => p.board_id === bid);
+}
+
+function syncRankPeriodSelect() {
+  const sel = $("rank-period-select");
+  if (!sel) return;
+  const list = periodsForBoard(state.rankBoardId);
+  if (!list.length) {
+    sel.innerHTML = '<option value="0">常驻实时榜</option>';
+    state.rankPeriodId = 0n;
+    return;
+  }
+  const hasCur = list.some(p => p.period_id === state.rankPeriodId);
+  if (!hasCur) {
+    const active = list.find(p => p.status === 1) || list[0];
+    state.rankPeriodId = active.period_id;
+    state.rankSettledView = active.status === 3;
+  }
+  sel.innerHTML = list.map(p => {
+    const stText = p.status === 3 ? "已结算" : p.status === 1 ? "进行中" : p.status === 2 ? "结算中" : "未开始";
+    const label = p.period_id > 0n
+      ? `第 ${p.period_id.toString()} 期（${stText}）${p.has_unclaimed_reward ? " 🎁" : ""}`
+      : "常驻实时榜";
+    return `<option value="${p.period_id.toString()}">${escapeHtml(label)}</option>`;
+  }).join("");
+  sel.value = state.rankPeriodId.toString();
+
+  const cur = list.find(p => p.period_id === state.rankPeriodId);
+  const settledBtn = $("btn-rank-settled");
+  const canSettled = Boolean(cur && cur.status === 3);
+  settledBtn.disabled = !canSettled;
+  if (!canSettled && state.rankSettledView) state.rankSettledView = false;
+  $("btn-rank-live").classList.toggle("active", !state.rankSettledView);
+  settledBtn.classList.toggle("active", state.rankSettledView);
+}
+
+// 串行发送查榜请求，避免快速切榜/翻页时旧回包覆盖新页面。
+function requestRankList(keepVersion = false) {
+  if (!state.profile || sock.ws?.readyState !== WebSocket.OPEN) return;
+  if (state.rankListInFlight) {
+    state.rankListDirty = true;
+    return;
+  }
+  state.rankListInFlight = true;
+  sock.send("C2S_RankList", {
+    board_id: state.rankBoardId,
+    period_id: state.rankPeriodId,
+    settled_view: state.rankSettledView,
+    page: state.rankPage,
+    board_ver: keepVersion && !state.rankSettledView ? state.rankBoardVer : 0n,
+  });
+}
+
+function switchRankTab(tab) {
+  state.rankTab = String(tab);
+  document.querySelectorAll("[data-rank-tab]").forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.rankTab === state.rankTab);
+  });
+  const isRewards = state.rankTab === "rewards";
+  $("rank-board-view").classList.toggle("hidden", isRewards);
+  $("rank-rewards-view").classList.toggle("hidden", !isRewards);
+  if (isRewards) {
+    if (state.profile && sock.ws?.readyState === WebSocket.OPEN) {
+      sock.send("C2S_RankRewards", { page: 1, page_size: 30 });
+    }
+    return;
+  }
+  state.rankBoardId = Number(tab);
+  state.rankPeriodId = 0n;
+  state.rankSettledView = false;
+  state.rankPage = 1;
+  state.rankBoardVer = 0n;
+  syncRankPeriodSelect();
+  requestRankList(false);
+}
+
+function renderRankList(data) {
+  const scoreLabel = RANK_SCORE_LABELS[data.score_type] || "成绩";
+  $("rank-deadline").textContent = formatDeadline(data.status, data.start_at, data.end_at, data.server_time);
+  $("btn-rank-live").classList.toggle("active", !data.settled_view);
+  $("btn-rank-settled").classList.toggle("active", data.settled_view);
+  $("btn-rank-settled").disabled = data.status !== 3;
+
+  // 奖励档位预览条
+  const tiers = data.tiers || [];
+  $("rank-tiers-box").innerHTML = tiers.map(t => {
+    const range = t.rank_from === t.rank_to ? `第${t.rank_from}名` : `${t.rank_from}-${t.rank_to}名`;
+    return `<span class="tier-chip">${range} ${COIN_SVG}<b>${t.gold.toString()}</b></span>`;
+  }).join("");
+
+  const myUid = state.profile?.user_id || 0n;
+  const box = $("rank-list");
+  if (!data.entries.length) {
+    box.innerHTML = `<div class="empty-tip">${
+      data.settled_view
+        ? "本期无人达标上榜（空榜结算）"
+        : `暂无达标玩家（上榜条件：${scoreLabel} ≥ ${data.min_score.toString()}）`
+    }</div>`;
+  } else {
+    box.innerHTML = data.entries.map(e => {
+      const topCls = e.rank_no <= 3 ? `top-${e.rank_no}` : "";
+      const meCls = e.user_id === myUid ? "is-me" : "";
+      const medal = e.rank_no === 1 ? "👑" : e.rank_no === 2 ? "🥈" : e.rank_no === 3 ? "🥉" : String(e.rank_no);
+      return `
+        <div class="rank-row ${topCls} ${meCls}">
+          <div class="rank-medal">${medal}</div>
+          <div class="rank-avatar">${tuantuanPortrait(e.user_id !== myUid)}</div>
+          <div class="rank-who">
+            <div class="rank-who-top">
+              <span class="rank-name">${escapeHtml(e.name)}</span>
+              <span class="stage-lv">Lv.${e.level}</span>
+            </div>
+            <div class="rank-time">达成 ${formatRankTime(e.reached_at)}</div>
+          </div>
+          <div class="rank-score-col">
+            <div class="rank-score-val">${e.score.toString()}</div>
+            <div class="rank-score-lbl">${scoreLabel}</div>
+          </div>
+          ${e.gold > 0n ? `<div class="rank-prize-pill">${COIN_SVG}${e.gold.toString()}</div>` : ""}
+        </div>
+      `;
+    }).join("");
+  }
+
+  // 本人名次与领奖状态（前 100 名以外同样展示准确名次）
+  const me = data.my_status || {};
+  const myBar = $("rank-my-bar");
+  const rankText = me.ranked
+    ? `我的名次：<b>第 ${me.rank_no} 名</b>`
+    : `未上榜（需 ${scoreLabel} ≥ <b>${data.min_score.toString()}</b>）`;
+  const scoreText = `${scoreLabel}：<b>${(me.score || 0n).toString()}</b>`;
+  let actionHtml = "";
+  if (data.settled_view && me.reward_gold > 0n) {
+    if (me.claimed_at > 0n) {
+      actionHtml = '<span class="claimed-pill">✓ 已领取</span>';
+    } else {
+      actionHtml = `<button id="btn-rank-claim-inline" class="btn-claim-gold" type="button">🎁 领取 ${me.reward_gold.toString()} 金币</button>`;
+    }
+  } else if (!data.settled_view && me.reward_gold > 0n) {
+    actionHtml = `<span class="rank-prize-pill">预计 ${COIN_SVG}${me.reward_gold.toString()}</span>`;
+  }
+  myBar.innerHTML = `<span>${rankText}</span><span>${scoreText}</span>${actionHtml}`;
+  const inlineClaim = $("btn-rank-claim-inline");
+  if (inlineClaim) {
+    inlineClaim.onclick = () => claimRankReward(data.board_id, data.period_id);
+  }
+
+  const maxPage = Math.max(1, Math.ceil((data.total_entries || 0) / (data.page_size || 20)));
+  $("rank-page-text").textContent = `${data.page} / ${maxPage}`;
+  $("btn-rank-prev").disabled = data.page <= 1;
+  $("btn-rank-next").disabled = data.page >= maxPage;
+}
+
+function renderRankRewards() {
+  const box = $("rank-reward-list");
+  if (!state.rankRewards.length) {
+    box.innerHTML = '<div class="empty-tip">暂无结算奖单，上榜结算后可在此一键领取金币！</div>';
+    return;
+  }
+  box.innerHTML = state.rankRewards.map((r, idx) => {
+    const claimed = r.claimed_at > 0n;
+    const scoreLabel = RANK_SCORE_LABELS[r.score_type] || "成绩";
+    return `
+      <article class="rank-reward-card ${claimed ? "claimed" : ""}">
+        <div class="rank-medal">第${r.rank_no}</div>
+        <div class="stage-info">
+          <div class="stage-badges">
+            <span class="stage-num">${escapeHtml(r.board_name)}</span>
+            <span class="stage-lv">第 ${r.period_id.toString()} 期</span>
+          </div>
+          <div class="stage-metrics">
+            <span>${scoreLabel} <b>${r.score.toString()}</b></span>
+            <span>达成 ${formatRankTime(r.reached_at)}</span>
+            <span>奖励 ${COIN_SVG}<b>${r.gold.toString()}</b></span>
+          </div>
+        </div>
+        ${claimed
+          ? `<span class="claimed-pill">✓ 已领 ${formatRankTime(r.claimed_at)}</span>`
+          : `<button class="btn-claim-gold btn-claim-row" data-idx="${idx}" type="button">🎁 领取金币</button>`}
+      </article>
+    `;
+  }).join("");
+
+  box.querySelectorAll(".btn-claim-row").forEach(btn => {
+    btn.onclick = () => {
+      const r = state.rankRewards[Number(btn.dataset.idx)];
+      claimRankReward(r.board_id, r.period_id);
+    };
+  });
+}
+
+function claimRankReward(boardId, periodId) {
+  if (state.rankClaimPending || !state.profile) return;
+  state.rankClaimPending = true;
+  sock.send("C2S_ClaimRankReward", { board_id: boardId, period_id: periodId });
 }
 
 function renderGuideStages() {
@@ -727,6 +1059,9 @@ async function handleBattleResult(payload, isPvp = false) {
       sock.send("C2S_BattleRecordList", {});
       if (state.activeDrawer === "pvp") sock.send("C2S_PvpTargetList", { refresh: false });
     }
+    if (state.activeDrawer === "rank" && state.rankTab !== "rewards") {
+      requestRankList(true);
+    }
   }
   if (!completed) return;
 
@@ -916,6 +1251,52 @@ window.addEventListener("DOMContentLoaded", () => {
   $("btn-rec-refresh").onclick = () => { if (state.profile) sock.send("C2S_BattleRecordList", {}); };
   $("btn-refresh").onclick = () => { if (state.profile) sock.send("C2S_FighterInfo", {}); };
   $("btn-items").onclick = () => { if (state.profile) sock.send("C2S_ItemList", {}); };
+
+  // 单服排行榜浮窗交互
+  document.querySelectorAll("[data-rank-tab]").forEach((btn) => {
+    btn.onclick = () => switchRankTab(btn.dataset.rankTab);
+  });
+  $("rank-period-select").onchange = () => {
+    state.rankPeriodId = BigInt($("rank-period-select").value || "0");
+    const cur = periodsForBoard(state.rankBoardId).find(p => p.period_id === state.rankPeriodId);
+    state.rankSettledView = Boolean(cur && cur.status === 3);
+    state.rankPage = 1;
+    state.rankBoardVer = 0n;
+    syncRankPeriodSelect();
+    requestRankList(false);
+  };
+  $("btn-rank-live").onclick = () => {
+    state.rankSettledView = false;
+    state.rankPage = 1;
+    state.rankBoardVer = 0n;
+    requestRankList(false);
+  };
+  $("btn-rank-settled").onclick = () => {
+    if ($("btn-rank-settled").disabled) return;
+    state.rankSettledView = true;
+    state.rankPage = 1;
+    requestRankList(false);
+  };
+  $("btn-rank-tiers").onclick = () => $("rank-tiers-box").classList.toggle("hidden");
+  $("btn-rank-refresh").onclick = () => {
+    if (state.profile) {
+      sock.send("C2S_RankPeriods", {});
+      requestRankList(false);
+    }
+  };
+  $("btn-rank-rewards-refresh").onclick = () => {
+    if (state.profile) sock.send("C2S_RankRewards", { page: 1, page_size: 30 });
+  };
+  $("btn-rank-prev").onclick = () => {
+    if (state.rankPage > 1) {
+      state.rankPage -= 1;
+      requestRankList(true);
+    }
+  };
+  $("btn-rank-next").onclick = () => {
+    state.rankPage += 1;
+    requestRankList(true);
+  };
   $("btn-mute").onclick = () => {
     sfx.muted = !sfx.muted;
     $("btn-mute").innerHTML = `${sfx.muted ? SOUND_OFF_SVG : SOUND_ON_SVG}<span class="mute-label">${sfx.muted ? "音效关" : "音效开"}</span>`;

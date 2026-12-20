@@ -33,7 +33,7 @@ end
 local function value(id) return assert(behavior.get(uid, id)).progress end
 local function hit(stage, won)
     local passed, failed = Event.emit(events.PVE_SETTLED, uid, stage, 101, won, false, now)
-    assert(passed == 1 and failed == 0)
+    assert(passed >= 1 and failed == 0)
 end
 
 assert(handler.C2S_BehaviorList({}, {}) == cpp.ErrorCode.ERROR_NOT_LOGGED_IN)

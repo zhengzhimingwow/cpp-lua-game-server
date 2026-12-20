@@ -1,6 +1,6 @@
 # 单服排行榜与排名奖励
 
-**2026-12-12 · 设计稿，尚未接入游戏。** 每个逻辑服独立排名。只在玩家首次取得有效成绩或严格超过个人纪录时写榜。同分时，最早达到该分数的人在前。同一类排行榜可以开多期，各期独立结算和领奖。
+**2026-12-20 · 已接入游戏并完成实库与 H5 端到端验收。** 每个逻辑服独立排名。只在玩家首次取得有效成绩或严格超过个人纪录时写榜。同分时，最早达到该分数的人在前。同一类排行榜可以开多期，各期独立结算和领奖。
 
 ## 1. 玩家比什么
 
@@ -111,7 +111,7 @@ WHERE r.server_id = ? AND r.board_id = ? AND r.period_id = ?
 
 **内存查询。** GameSvr 主线程按服维护 C++ Boost.MultiIndex 容器。历史榜每种成绩共享一个索引，胜场榜每期一个索引。UID 唯一索引定位玩家，`ranked_unique` 按第 2 节排序，`rank + 1` 查本人名次，`nth` 定位分页起点。保留所有纪录，离线不下榜。改分与查询名次为 O(log N)，取 K 条为 O(log N + K)。名字和形象读常驻玩家资料。单服无需 Redis、独立排行服务或全服轮询。
 
-**持久化草案。** 拟新增三张表。沿用 [现有 DDL 约定](../sql/init.sql)，区服和枚举用 INT，UID、期号、分数、序号、金额与时间用 BIGINT。设 `K = (server_id, board_id, period_id)`。
+**持久化表。** 新增三张业务表（[sql/init.sql](../sql/init.sql)）及四张静态配置表（`s_server_config`、`s_rank_board`、`s_rank_period`、`s_rank_reward_tier`，初值见 [sql/cfg_seed.sql](../sql/cfg_seed.sql)）。沿用现有 DDL 约定，区服和枚举用 INT，UID、期号、分数、序号、金额与时间用 BIGINT。设 `K = (server_id, board_id, period_id)`。
 
 | 表 | 唯一键 | 用途 |
 | --- | --- | --- |
@@ -123,18 +123,18 @@ WHERE r.server_id = ? AND r.board_id = ? AND r.period_id = ?
 
 榜记录独立于玩家延迟存盘。异常退出可能丢失尚未落库的纪录。先补结已截止期次，再检查当前有效值。当前值较低或相同时不能覆盖历史纪录，确有更高分但缺失原始达成时间时按校准时刻登记。周榜只从首胜记录恢复，已冻结的奖单不重排。
 
-### 客户端接口草案
+### 客户端接口（已落地）
 
-按[客户端协议约定](CLIENT_PROTOCOL.md)，后续在 `proto/client/rank.proto` 定义结构，`messages.proto` 登记消息号并公开导入，错误码放在 `errors.proto`。本阶段不占用正式消息号。
+按[客户端协议约定](CLIENT_PROTOCOL.md)，结构定义在 [proto/client/rank.proto](../proto/client/rank.proto)，[messages.proto](../proto/client/messages.proto) 登记正式消息号 `2401~2408`，[errors.proto](../proto/client/errors.proto) 新增错误码 `230~235`（`ERROR_RANK_NOT_FOUND`、`ERROR_RANK_NOT_SETTLED`、`ERROR_RANK_REWARD_NOT_FOUND`、`ERROR_RANK_REWARD_CLAIMED`、`ERROR_RANK_GOLD_OVERFLOW`、`ERROR_RANK_SETTLING`）。
 
-| 请求与对应响应 | 参数与结果 |
-| --- | --- |
-| `C2S_RankPeriods` / `S2C_RankPeriods` | 获取本服可查看的榜 ID、期号、比拼类型、起止时间和结算状态，支持同类多期同时展示 |
-| `C2S_RankList` / `S2C_RankList` | 榜 ID、查看实时榜或获奖榜、期号、页码和榜版本。回显榜和期，返回时间、规则、奖励档、分页条目和本人状态。实时榜版本变化时重新取第一页 |
-| `C2S_RankRewards` / `S2C_RankRewards` | 分页返回本人待领及已领记录、未领总数。离线获奖在重登后显示红点 |
-| `C2S_ClaimRankReward` / `S2C_ClaimRankReward` | 只提交榜 ID 和期号，返回本人固定奖单、领取时间及最新金币余额 |
+| 请求与对应响应 | 消息号 | 参数与结果 |
+| --- | --- | --- |
+| `C2S_RankPeriods` / `S2C_RankPeriods` | `2401 / 2402` | 获取本服可查看的榜 ID、期号、比拼类型、起止时间、结算状态与本人未领奖总数，支持同类多期同时展示 |
+| `C2S_RankList` / `S2C_RankList` | `2403 / 2404` | 榜 ID、查看实时榜或获奖榜、期号、页码和榜版本。回显榜和期，返回时间、规则、奖励档、分页条目和本人状态。实时榜版本未变时仅回 `unchanged=true` 与最新本人状态 |
+| `C2S_RankRewards` / `S2C_RankRewards` | `2405 / 2406` | 分页返回本人待领及已领记录、未领总数。离线获奖在重登后显示红点 |
+| `C2S_ClaimRankReward` / `S2C_ClaimRankReward` | `2407 / 2408` | 只提交榜 ID 和期号，返回本人固定奖单、领取时间及最新金币余额 |
 
-客户端不能指定区服、UID、分数、时间、名次或奖励金额。H5 保留 64 位整数精度，同类请求串行，避免切榜时旧回包覆盖新页面。协议、Lua 处理器、H5 编解码与测试在实现时一起接入。
+客户端不能指定区服、UID、分数、时间、名次或奖励金额。H5 保留 64 位整数精度，同类请求串行，避免切榜时旧回包覆盖新页面。协议、C++ Boost.MultiIndex 索引（[rank_index.h](../src/core/rank_index.h)）、Lua 榜单与领奖同步（[rank.lua](../scripts/gamesvr/rank.lua)、[player_items.lua](../scripts/gamesvr/player_items.lua)）、H5 浮窗与测试已全部接入并通过验收（`rank_index`、`rank_system`、`test_rank_e2e.py` 及 Chrome 截图核对）。
 
 ## 5. 验收清单
 

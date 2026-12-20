@@ -338,6 +338,140 @@ bool LuaEngine::PreloadUsers() {
         }
         LOG_INFO("[DB] Loaded %zu resident defense snapshots", snap_count);
     }
+
+    // 同步分页预载单服排行榜历史纪录、乐斗周榜有效首胜与已结算奖单。
+    if (PushGlobalFunc("OnRankEntry")) {
+        lua_pop(L_, 2);
+        auto parse_i64_col = [](const std::string& s, int64_t& out) {
+            const auto* end = s.data() + s.size();
+            const auto [ptr, ec] = std::from_chars(s.data(), end, out);
+            return ec == std::errc{} && ptr == end;
+        };
+        auto set_int = [&](const char* k, int64_t v) {
+            lua_pushinteger(L_, v);
+            lua_setfield(L_, -2, k);
+        };
+
+        // 1. d_rank_entry
+        constexpr game::db::SqlTemplate kEntryPage =
+            "SELECT `server_id`, `score_type`, `user_id`, `score`, `reached_at`, `reach_seq` "
+            "FROM `d_rank_entry` "
+            "WHERE (`server_id`, `score_type`, `user_id`) > (?, ?, ?) "
+            "ORDER BY `server_id`, `score_type`, `user_id` LIMIT ?";
+        int64_t c_sid = 0, c_type = 0, c_uid = 0;
+        size_t entry_count = 0;
+        for (;;) {
+            auto page = query(kEntryPage, {c_sid, c_type, c_uid, page_size});
+            if (!page.ok) {
+                LOG_ERROR("[DB] Failed to preload d_rank_entry errno=%u", page.error_code);
+                return false;
+            }
+            for (const auto& r : page.data.rows) {
+                if (r.size() != 6) return false;
+                int64_t v[6]{};
+                for (int i = 0; i < 6; ++i) {
+                    if (!parse_i64_col(r[i], v[i])) return false;
+                }
+                if (!PushGlobalFunc("OnRankEntry")) break;
+                lua_createtable(L_, 0, 6);
+                set_int("server_id", v[0]);
+                set_int("score_type", v[1]);
+                set_int("user_id", v[2]);
+                set_int("score", v[3]);
+                set_int("reached_at", v[4]);
+                set_int("reach_seq", v[5]);
+                if (!ProtectedCall(1, 0, "OnRankEntry")) return false;
+                c_sid = v[0]; c_type = v[1]; c_uid = v[2];
+                ++entry_count;
+            }
+            if (page.data.rows.size() < page_size) break;
+        }
+        LOG_INFO("[DB] Loaded %zu rank history entries", entry_count);
+
+        // 2. d_rank_pvp_win
+        if (PushGlobalFunc("OnRankPvpWin")) {
+            lua_pop(L_, 2);
+            constexpr game::db::SqlTemplate kWinPage =
+                "SELECT `server_id`, `board_id`, `period_id`, `user_id`, `day_key`, `target_uid`, "
+                "`reached_at`, `reach_seq` FROM `d_rank_pvp_win` "
+                "WHERE (`server_id`, `board_id`, `period_id`, `user_id`, `day_key`, `target_uid`) > (?, ?, ?, ?, ?, ?) "
+                "ORDER BY `server_id`, `board_id`, `period_id`, `user_id`, `day_key`, `target_uid` LIMIT ?";
+            int64_t w_sid = 0, w_bid = 0, w_pid = 0, w_uid = 0, w_day = 0, w_tgt = 0;
+            size_t win_count = 0;
+            for (;;) {
+                auto page = query(kWinPage, {w_sid, w_bid, w_pid, w_uid, w_day, w_tgt, page_size});
+                if (!page.ok) {
+                    LOG_ERROR("[DB] Failed to preload d_rank_pvp_win errno=%u", page.error_code);
+                    return false;
+                }
+                for (const auto& r : page.data.rows) {
+                    if (r.size() != 8) return false;
+                    int64_t v[8]{};
+                    for (int i = 0; i < 8; ++i) {
+                        if (!parse_i64_col(r[i], v[i])) return false;
+                    }
+                    if (!PushGlobalFunc("OnRankPvpWin")) break;
+                    lua_createtable(L_, 0, 8);
+                    set_int("server_id", v[0]);
+                    set_int("board_id", v[1]);
+                    set_int("period_id", v[2]);
+                    set_int("user_id", v[3]);
+                    set_int("day_key", v[4]);
+                    set_int("target_uid", v[5]);
+                    set_int("reached_at", v[6]);
+                    set_int("reach_seq", v[7]);
+                    if (!ProtectedCall(1, 0, "OnRankPvpWin")) return false;
+                    w_sid = v[0]; w_bid = v[1]; w_pid = v[2]; w_uid = v[3]; w_day = v[4]; w_tgt = v[5];
+                    ++win_count;
+                }
+                if (page.data.rows.size() < page_size) break;
+            }
+            LOG_INFO("[DB] Loaded %zu rank pvp first-wins", win_count);
+        }
+
+        // 3. d_rank_reward
+        if (PushGlobalFunc("OnRankReward")) {
+            lua_pop(L_, 2);
+            constexpr game::db::SqlTemplate kRewardPage =
+                "SELECT `server_id`, `board_id`, `period_id`, `user_id`, `rank_no`, `score`, "
+                "`reached_at`, `reach_seq`, `gold`, `claimed_at` FROM `d_rank_reward` "
+                "WHERE (`server_id`, `board_id`, `period_id`, `rank_no`) > (?, ?, ?, ?) "
+                "ORDER BY `server_id`, `board_id`, `period_id`, `rank_no` LIMIT ?";
+            int64_t r_sid = 0, r_bid = 0, r_pid = 0, r_rno = 0;
+            size_t reward_count = 0;
+            for (;;) {
+                auto page = query(kRewardPage, {r_sid, r_bid, r_pid, r_rno, page_size});
+                if (!page.ok) {
+                    LOG_ERROR("[DB] Failed to preload d_rank_reward errno=%u", page.error_code);
+                    return false;
+                }
+                for (const auto& r : page.data.rows) {
+                    if (r.size() != 10) return false;
+                    int64_t v[10]{};
+                    for (int i = 0; i < 10; ++i) {
+                        if (!parse_i64_col(r[i], v[i])) return false;
+                    }
+                    if (!PushGlobalFunc("OnRankReward")) break;
+                    lua_createtable(L_, 0, 10);
+                    set_int("server_id", v[0]);
+                    set_int("board_id", v[1]);
+                    set_int("period_id", v[2]);
+                    set_int("user_id", v[3]);
+                    set_int("rank_no", v[4]);
+                    set_int("score", v[5]);
+                    set_int("reached_at", v[6]);
+                    set_int("reach_seq", v[7]);
+                    set_int("gold", v[8]);
+                    set_int("claimed_at", v[9]);
+                    if (!ProtectedCall(1, 0, "OnRankReward")) return false;
+                    r_sid = v[0]; r_bid = v[1]; r_pid = v[2]; r_rno = v[4];
+                    ++reward_count;
+                }
+                if (page.data.rows.size() < page_size) break;
+            }
+            LOG_INFO("[DB] Loaded %zu rank reward rows", reward_count);
+        }
+    }
     return true;
 }
 
@@ -1168,6 +1302,528 @@ int LuaEngine::L_DbPruneBattleHistory(lua_State* L) {
             lua_pushinteger(state, r.ok ? r.affected_rows : r.error_code);
             lua_pushboolean(state, r.ok && r.affected_rows == kBatch);
             engine->ProtectedCall(3, 0, "db_prune_battle_history");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+}  // namespace game::script
+
+namespace game::db {
+
+// 仅用于生成整期奖单（1..100 行）的单条多行 INSERT 参数化模板。
+class RankSqlBuilder {
+public:
+    static constexpr size_t kMaxBatchRows = 100;
+
+    static std::optional<SqlTemplate> BatchInsertRewards(size_t row_count) {
+        if (row_count == 0 || row_count > kMaxBatchRows) return std::nullopt;
+        std::string sql =
+            "INSERT INTO `d_rank_reward` "
+            "(`server_id`, `board_id`, `period_id`, `user_id`, `rank_no`, `score`, "
+            "`reached_at`, `reach_seq`, `gold`, `claimed_at`) VALUES ";
+        sql.reserve(sql.size() + row_count * 34);
+        for (size_t i = 0; i < row_count; ++i) {
+            if (i > 0) sql.append(", ");
+            sql.append("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        }
+        return SqlTemplate(std::move(sql));
+    }
+};
+
+}  // namespace game::db
+
+namespace game::script {
+
+namespace {
+
+void PushRankedEntry(lua_State* L, const game::core::RankedEntryView& item) {
+    lua_createtable(L, 0, 6);
+    lua_pushinteger(L, item.rank_no);    lua_setfield(L, -2, "rank_no");
+    lua_pushinteger(L, item.user_id);    lua_setfield(L, -2, "user_id");
+    lua_pushinteger(L, item.score);      lua_setfield(L, -2, "score");
+    lua_pushinteger(L, item.reached_at); lua_setfield(L, -2, "reached_at");
+    lua_pushinteger(L, item.reach_seq);  lua_setfield(L, -2, "reach_seq");
+    lua_pushinteger(L, item.version);    lua_setfield(L, -2, "version");
+}
+
+}  // namespace
+
+// ==================== Boost.MultiIndex 单服排行榜内存索引 ====================
+
+int LuaEngine::L_RankUpsert(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->rank_store_) return 0;
+    const auto key = std::string(ReadString(L, 1));
+    const auto uid = luaL_checkinteger(L, 2);
+    const auto score = luaL_checkinteger(L, 3);
+    const auto reached_at = luaL_checkinteger(L, 4);
+    const auto reach_seq = luaL_checkinteger(L, 5);
+    const bool strict = lua_gettop(L) >= 6 ? lua_toboolean(L, 6) != 0 : true;
+    const auto res = engine->rank_store_->Upsert(key, uid, score, reached_at, reach_seq, strict);
+    lua_pushboolean(L, res.updated);
+    lua_pushinteger(L, res.version);
+    return 2;
+}
+
+int LuaEngine::L_RankGet(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->rank_store_) { lua_pushnil(L); return 1; }
+    const auto key = std::string(ReadString(L, 1));
+    const auto uid = luaL_checkinteger(L, 2);
+    const auto item = engine->rank_store_->Find(key, uid);
+    if (!item) {
+        lua_pushnil(L);
+        return 1;
+    }
+    PushRankedEntry(L, *item);
+    return 1;
+}
+
+int LuaEngine::L_RankPage(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->rank_store_) { lua_pushnil(L); return 1; }
+    const auto key = std::string(ReadString(L, 1));
+    const auto min_score = luaL_checkinteger(L, 2);
+    const auto offset = luaL_checkinteger(L, 3);
+    const auto limit = luaL_checkinteger(L, 4);
+    if (offset < 0 || limit < 0) return luaL_error(L, "invalid rank_page offset/limit");
+    const auto page = engine->rank_store_->Page(key, min_score, static_cast<size_t>(offset),
+                                                static_cast<size_t>(limit));
+    lua_createtable(L, 0, 3);
+    lua_createtable(L, static_cast<int>(page.entries.size()), 0);
+    for (size_t i = 0; i < page.entries.size(); ++i) {
+        PushRankedEntry(L, page.entries[i]);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    lua_setfield(L, -2, "entries");
+    lua_pushinteger(L, static_cast<lua_Integer>(page.total_qualified));
+    lua_setfield(L, -2, "total_qualified");
+    lua_pushinteger(L, page.version);
+    lua_setfield(L, -2, "version");
+    return 1;
+}
+
+int LuaEngine::L_RankTop(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->rank_store_) { lua_newtable(L); return 1; }
+    const auto key = std::string(ReadString(L, 1));
+    const auto min_score = luaL_checkinteger(L, 2);
+    const auto limit = luaL_checkinteger(L, 3);
+    const auto max_reached_at = lua_gettop(L) >= 4 ? luaL_checkinteger(L, 4) : 0;
+    if (limit < 0) return luaL_error(L, "invalid rank_top limit");
+    const auto rows = engine->rank_store_->TopBefore(key, min_score, static_cast<size_t>(limit),
+                                                     max_reached_at);
+    lua_createtable(L, static_cast<int>(rows.size()), 0);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        PushRankedEntry(L, rows[i]);
+        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
+    }
+    return 1;
+}
+
+int LuaEngine::L_RankStats(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->rank_store_) { lua_pushnil(L); return 1; }
+    const auto key = std::string(ReadString(L, 1));
+    const auto s = engine->rank_store_->Stats(key);
+    lua_createtable(L, 0, 4);
+    lua_pushinteger(L, static_cast<lua_Integer>(s.size)); lua_setfield(L, -2, "size");
+    lua_pushinteger(L, s.version);                        lua_setfield(L, -2, "version");
+    lua_pushinteger(L, s.max_reached_at);                 lua_setfield(L, -2, "max_reached_at");
+    lua_pushinteger(L, s.max_reach_seq);                  lua_setfield(L, -2, "max_reach_seq");
+    return 1;
+}
+
+int LuaEngine::L_RankClear(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->rank_store_) return 0;
+    if (lua_gettop(L) >= 1 && lua_type(L, 1) == LUA_TSTRING) {
+        engine->rank_store_->Clear(std::string(ReadString(L, 1)));
+    } else {
+        engine->rank_store_->ClearAll();
+    }
+    return 0;
+}
+
+// ==================== 排行榜异步持久化接口 ====================
+
+int LuaEngine::L_DbRankUpsertEntry(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 7 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) ||
+        !lua_isinteger(L, 3) || !lua_isinteger(L, 4) || !lua_isinteger(L, 5) ||
+        !lua_isinteger(L, 6) || !lua_isfunction(L, 7)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto sid = lua_tointeger(L, 1);
+    const auto stype = lua_tointeger(L, 2);
+    const auto uid = lua_tointeger(L, 3);
+    const auto score = lua_tointeger(L, 4);
+    const auto reached_at = lua_tointeger(L, 5);
+    const auto reach_seq = lua_tointeger(L, 6);
+    if (sid <= 0 || stype <= 0 || uid <= 0 || score < 0 || reached_at < 0 || reach_seq < 0) {
+        return Reject(L, "invalid_argument");
+    }
+
+    // MySQL 按从左到右求值 SET：先用旧 score 判定更新 reached_at/reach_seq，再更新 score。
+    constexpr game::db::SqlTemplate kUpsertEntry =
+        "INSERT INTO `d_rank_entry` (`server_id`, `score_type`, `user_id`, `score`, `reached_at`, `reach_seq`) "
+        "VALUES (?, ?, ?, ?, ?, ?) AS incoming "
+        "ON DUPLICATE KEY UPDATE "
+        "`reached_at` = IF(`d_rank_entry`.`score` < incoming.`score`, incoming.`reached_at`, `d_rank_entry`.`reached_at`), "
+        "`reach_seq` = IF(`d_rank_entry`.`score` < incoming.`score`, incoming.`reach_seq`, `d_rank_entry`.`reach_seq`), "
+        "`score` = IF(`d_rank_entry`.`score` < incoming.`score`, incoming.`score`, `d_rank_entry`.`score`)";
+
+    lua_pushvalue(L, 7);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        uid, kUpsertEntry, {sid, stype, uid, score, reached_at, reach_seq},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_rank_upsert_entry");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbRankInsertPvpWin(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 9 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) ||
+        !lua_isinteger(L, 3) || !lua_isinteger(L, 4) || !lua_isinteger(L, 5) ||
+        !lua_isinteger(L, 6) || !lua_isinteger(L, 7) || !lua_isinteger(L, 8) ||
+        !lua_isfunction(L, 9)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto sid = lua_tointeger(L, 1);
+    const auto bid = lua_tointeger(L, 2);
+    const auto pid = lua_tointeger(L, 3);
+    const auto uid = lua_tointeger(L, 4);
+    const auto day_key = lua_tointeger(L, 5);
+    const auto target_uid = lua_tointeger(L, 6);
+    const auto reached_at = lua_tointeger(L, 7);
+    const auto reach_seq = lua_tointeger(L, 8);
+    if (sid <= 0 || bid <= 0 || pid <= 0 || uid <= 0 || day_key <= 0 || target_uid <= 0 ||
+        reached_at < 0 || reach_seq < 0) {
+        return Reject(L, "invalid_argument");
+    }
+
+    constexpr game::db::SqlTemplate kInsertWin =
+        "INSERT INTO `d_rank_pvp_win` "
+        "(`server_id`, `board_id`, `period_id`, `user_id`, `day_key`, `target_uid`, `reached_at`, `reach_seq`) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+
+    lua_pushvalue(L, 9);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        uid, kInsertWin, {sid, bid, pid, uid, day_key, target_uid, reached_at, reach_seq},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_rank_insert_pvp_win");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbRankInsertRewards(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 3 || !lua_isinteger(L, 1) || !lua_istable(L, 2) || !lua_isfunction(L, 3)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto shard = lua_tointeger(L, 1);
+    const auto count = lua_rawlen(L, 2);
+    if (shard < 0 || count == 0 || count > game::db::RankSqlBuilder::kMaxBatchRows) {
+        return Reject(L, "invalid_argument");
+    }
+    auto sql = game::db::RankSqlBuilder::BatchInsertRewards(count);
+    if (!sql) return Reject(L, "invalid_argument");
+
+    game::db::SqlParams params;
+    params.reserve(count * 10);
+    for (lua_Unsigned i = 1; i <= count; ++i) {
+        lua_rawgeti(L, 2, static_cast<lua_Integer>(i));
+        if (!lua_istable(L, -1)) { lua_pop(L, 1); return Reject(L, "invalid_fields"); }
+        int64_t sid = 0, bid = 0, pid = 0, uid = 0, rno = 0;
+        int64_t score = 0, rat = 0, rseq = 0, gold = 0, claimed = 0;
+        const bool ok = ReadTableInt(L, -1, "server_id", sid) &&
+                        ReadTableInt(L, -1, "board_id", bid) &&
+                        ReadTableInt(L, -1, "period_id", pid) &&
+                        ReadTableInt(L, -1, "user_id", uid) &&
+                        ReadTableInt(L, -1, "rank_no", rno) &&
+                        ReadTableInt(L, -1, "score", score) &&
+                        ReadTableInt(L, -1, "reached_at", rat) &&
+                        ReadTableInt(L, -1, "reach_seq", rseq) &&
+                        ReadTableInt(L, -1, "gold", gold) &&
+                        ReadTableInt(L, -1, "claimed_at", claimed);
+        lua_pop(L, 1);
+        if (!ok || sid <= 0 || bid <= 0 || pid <= 0 || uid <= 0 || rno <= 0 ||
+            rno > 100 || gold <= 0 || claimed < 0 || rat < 0 || rseq < 0) {
+            return Reject(L, "invalid_fields");
+        }
+        params.emplace_back(sid);
+        params.emplace_back(bid);
+        params.emplace_back(pid);
+        params.emplace_back(uid);
+        params.emplace_back(rno);
+        params.emplace_back(score);
+        params.emplace_back(rat);
+        params.emplace_back(rseq);
+        params.emplace_back(gold);
+        params.emplace_back(claimed);
+    }
+
+    lua_pushvalue(L, 3);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        shard, std::move(*sql), std::move(params),
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_rank_insert_rewards");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbRankLoadPeriodRewards(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 4 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) ||
+        !lua_isinteger(L, 3) || !lua_isfunction(L, 4)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto sid = lua_tointeger(L, 1);
+    const auto bid = lua_tointeger(L, 2);
+    const auto pid = lua_tointeger(L, 3);
+    if (sid <= 0 || bid <= 0 || pid <= 0) return Reject(L, "invalid_argument");
+
+    constexpr game::db::SqlTemplate kLoadPeriod =
+        "SELECT `server_id`, `board_id`, `period_id`, `user_id`, `rank_no`, `score`, "
+        "`reached_at`, `reach_seq`, `gold`, `claimed_at` FROM `d_rank_reward` "
+        "WHERE `server_id` = ? AND `board_id` = ? AND `period_id` = ? ORDER BY `rank_no` ASC";
+
+    lua_pushvalue(L, 4);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncQuery(
+        sid, kLoadPeriod, {sid, bid, pid},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            if (!r.ok) {
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+                lua_pushinteger(state, r.error_code);
+                engine->ProtectedCall(3, 0, "db_rank_load_period_rewards");
+                return;
+            }
+            bool decoded = true;
+            lua_createtable(state, static_cast<int>(r.data.rows.size()), 0);
+            for (size_t i = 0; i < r.data.rows.size(); ++i) {
+                const auto& cols = r.data.rows[i];
+                if (cols.size() != 10) { decoded = false; break; }
+                int64_t v[10]{};
+                for (int c = 0; c < 10; ++c) {
+                    if (!ParseI64(cols[c], v[c])) { decoded = false; break; }
+                }
+                if (!decoded) break;
+                lua_createtable(state, 0, 10);
+                lua_pushinteger(state, v[0]); lua_setfield(state, -2, "server_id");
+                lua_pushinteger(state, v[1]); lua_setfield(state, -2, "board_id");
+                lua_pushinteger(state, v[2]); lua_setfield(state, -2, "period_id");
+                lua_pushinteger(state, v[3]); lua_setfield(state, -2, "user_id");
+                lua_pushinteger(state, v[4]); lua_setfield(state, -2, "rank_no");
+                lua_pushinteger(state, v[5]); lua_setfield(state, -2, "score");
+                lua_pushinteger(state, v[6]); lua_setfield(state, -2, "reached_at");
+                lua_pushinteger(state, v[7]); lua_setfield(state, -2, "reach_seq");
+                lua_pushinteger(state, v[8]); lua_setfield(state, -2, "gold");
+                lua_pushinteger(state, v[9]); lua_setfield(state, -2, "claimed_at");
+                lua_rawseti(state, -2, static_cast<lua_Integer>(i + 1));
+            }
+            if (!decoded) {
+                lua_pop(state, 1);
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+            } else {
+                lua_pushboolean(state, true);
+                lua_insert(state, -2);
+            }
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_rank_load_period_rewards");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbRankEnsureGoldRow(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || !lua_isinteger(L, 1) || !lua_isfunction(L, 2)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto uid = lua_tointeger(L, 1);
+    if (uid <= 0) return Reject(L, "invalid_argument");
+
+    // 幂等补建零数量金币行；已有行不修改余额与时间戳。
+    constexpr game::db::SqlTemplate kEnsureGold =
+        "INSERT INTO `d_user_item` (`user_id`, `item_id`, `quantity`, `updated_at`) "
+        "VALUES (?, 1, 0, ?) ON DUPLICATE KEY UPDATE `quantity` = `d_user_item`.`quantity`";
+
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        uid, kEnsureGold, {uid, game::core::TimeUtil::NowSec()},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_rank_ensure_gold_row");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbRankClaimReward(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 7 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) ||
+        !lua_isinteger(L, 3) || !lua_isinteger(L, 4) || !lua_isinteger(L, 5) ||
+        !lua_isinteger(L, 6) || !lua_isfunction(L, 7)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto sid = lua_tointeger(L, 1);
+    const auto bid = lua_tointeger(L, 2);
+    const auto pid = lua_tointeger(L, 3);
+    const auto uid = lua_tointeger(L, 4);
+    const auto now_sec = lua_tointeger(L, 5);
+    const auto max_gold = lua_tointeger(L, 6);
+    if (sid <= 0 || bid <= 0 || pid <= 0 || uid <= 0 || now_sec <= 0 || max_gold <= 0) {
+        return Reject(L, "invalid_argument");
+    }
+
+    // 单条自动提交多表 JOIN UPDATE：原子加金币并标记奖单已领，同时防余额溢出。
+    constexpr game::db::SqlTemplate kClaimSql =
+        "UPDATE `d_user_item` AS `w` "
+        "JOIN `d_rank_reward` AS `r` ON `r`.`user_id` = `w`.`user_id` "
+        "SET `w`.`quantity` = `w`.`quantity` + `r`.`gold`, `w`.`updated_at` = ?, `r`.`claimed_at` = ? "
+        "WHERE `r`.`server_id` = ? AND `r`.`board_id` = ? AND `r`.`period_id` = ? "
+        "AND `r`.`user_id` = ? AND `r`.`claimed_at` = 0 "
+        "AND `w`.`item_id` = 1 AND `r`.`gold` > 0 AND `w`.`quantity` <= ? - `r`.`gold`";
+
+    lua_pushvalue(L, 7);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        uid, kClaimSql, {now_sec, now_sec, sid, bid, pid, uid, max_gold},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_rank_claim_reward");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbRankVerifyClaim(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 5 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) ||
+        !lua_isinteger(L, 3) || !lua_isinteger(L, 4) || !lua_isfunction(L, 5)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto sid = lua_tointeger(L, 1);
+    const auto bid = lua_tointeger(L, 2);
+    const auto pid = lua_tointeger(L, 3);
+    const auto uid = lua_tointeger(L, 4);
+    if (sid <= 0 || bid <= 0 || pid <= 0 || uid <= 0) return Reject(L, "invalid_argument");
+
+    constexpr game::db::SqlTemplate kVerifySql =
+        "SELECT `r`.`rank_no`, `r`.`score`, `r`.`reached_at`, `r`.`reach_seq`, `r`.`gold`, "
+        "`r`.`claimed_at`, COALESCE(`w`.`quantity`, 0) "
+        "FROM `d_rank_reward` AS `r` "
+        "LEFT JOIN `d_user_item` AS `w` ON `w`.`user_id` = `r`.`user_id` AND `w`.`item_id` = 1 "
+        "WHERE `r`.`server_id` = ? AND `r`.`board_id` = ? AND `r`.`period_id` = ? AND `r`.`user_id` = ?";
+
+    lua_pushvalue(L, 5);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncQuery(
+        uid, kVerifySql, {sid, bid, pid, uid},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            if (!r.ok) {
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+                lua_pushinteger(state, r.error_code);
+                engine->ProtectedCall(3, 0, "db_rank_verify_claim");
+                return;
+            }
+            if (r.data.rows.empty()) {
+                lua_pushboolean(state, true);
+                lua_pushnil(state);
+                lua_pushinteger(state, 0);
+                engine->ProtectedCall(3, 0, "db_rank_verify_claim");
+                return;
+            }
+            const auto& cols = r.data.rows[0];
+            int64_t v[7]{};
+            bool decoded = cols.size() == 7;
+            for (int c = 0; decoded && c < 7; ++c) {
+                if (!ParseI64(cols[c], v[c])) decoded = false;
+            }
+            if (!decoded) {
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+                lua_pushinteger(state, 0);
+                engine->ProtectedCall(3, 0, "db_rank_verify_claim");
+                return;
+            }
+            lua_pushboolean(state, true);
+            lua_createtable(state, 0, 7);
+            lua_pushinteger(state, v[0]); lua_setfield(state, -2, "rank_no");
+            lua_pushinteger(state, v[1]); lua_setfield(state, -2, "score");
+            lua_pushinteger(state, v[2]); lua_setfield(state, -2, "reached_at");
+            lua_pushinteger(state, v[3]); lua_setfield(state, -2, "reach_seq");
+            lua_pushinteger(state, v[4]); lua_setfield(state, -2, "gold");
+            lua_pushinteger(state, v[5]); lua_setfield(state, -2, "claimed_at");
+            lua_pushinteger(state, v[6]); lua_setfield(state, -2, "gold_balance");
+            lua_pushinteger(state, 0);
+            engine->ProtectedCall(3, 0, "db_rank_verify_claim");
         });
     return FinishSubmit(L, ref, status);
 }

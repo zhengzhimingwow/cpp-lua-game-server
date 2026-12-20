@@ -3,6 +3,7 @@ local Enum = require("common.enum")
 local seed = require("config.enum_seed")
 local enums = require("config.enums")
 local ResetType, BehaviorMode, RewardID = enums.ResetType, enums.BehaviorMode, enums.RewardID
+local RankScoreType, RankScheduleType = enums.RankScoreType, enums.RankScheduleType
 local M = {}
 local root = package.loaded["config.brawl_cfg"] or M
 
@@ -13,6 +14,8 @@ M.ItemID = Enum.readonly("ItemID", function() return root.ENUMS.ItemID end)
 M.CounterID = Enum.readonly("CounterID", function() return root.ENUMS.CounterID end)
 ---@type BehaviorType
 M.BehaviorType = Enum.readonly("BehaviorType", function() return root.ENUMS.BehaviorType end)
+---@type RankBoardID
+M.RankBoardID = Enum.readonly("RankBoardID", function() return root.ENUMS.RankBoardID end)
 
 local CONST = {
     TUANTUAN_ID = 7, -- 创角、关卡和陪练统一使用小象团团
@@ -421,6 +424,139 @@ local function behavior_config(raw, active, values)
     return types, rules
 end
 
+local function rank_config(raw, active, items, values)
+    local server_cfg = index(raw, "s_server_config", "server_id", 0, INT_MAX, function(row, path)
+        integer(row, path, "open_at", 1, math.maxinteger)
+    end)
+    if not server_cfg[0] then error("s_server_config missing default server_id 0", 0) end
+
+    local gold_cap = items[1].max_count
+    if type(raw.s_rank_reward_tier) ~= "table" then error("s_rank_reward_tier missing table", 0) end
+    local tiers, tier_count = {}, 0
+    for i, row in pairs(raw.s_rank_reward_tier) do
+        if math.type(i) ~= "integer" or i < 1 or type(row) ~= "table" then
+            error("s_rank_reward_tier invalid row", 0)
+        end
+        tier_count = tier_count + 1
+        local tid = integer(row, "s_rank_reward_tier", "tier_id", 1)
+        local path = ("s_rank_reward_tier[%d]"):format(tid)
+        local rf = integer(row, path, "rank_from", 1, 100)
+        local rt = integer(row, path, "rank_to", rf, 100)
+        local gold = integer(row, path, "gold", 1, gold_cap)
+        tiers[tid] = tiers[tid] or {}
+        table.insert(tiers[tid], {tier_id = tid, rank_from = rf, rank_to = rt, gold = gold})
+    end
+    for i = 1, tier_count do
+        if not raw.s_rank_reward_tier[i] then error("s_rank_reward_tier missing row", 0) end
+    end
+    for tid, list in pairs(tiers) do
+        table.sort(list, function(a, b) return a.rank_from < b.rank_from end)
+        local expected = 1
+        for _, t in ipairs(list) do
+            if t.rank_from ~= expected then
+                error(("s_rank_reward_tier[%d] non-contiguous or overlapping rank %d (expected %d)"):format(
+                    tid, t.rank_from, expected), 0)
+            end
+            expected = t.rank_to + 1
+        end
+        if expected ~= 101 then
+            error(("s_rank_reward_tier[%d] must cover ranks 1..100 continuously"):format(tid), 0)
+        end
+    end
+    keep_published_ids(active.RANK_TIERS, tiers, "s_rank_reward_tier")
+
+    local prev_boards = active.RANK_BOARDS
+    local boards = index(raw, "s_rank_board", "board_id", 1, INT_MAX, function(row, path)
+        text(row, path, "name", 32)
+        integer(row, path, "score_type", RankScoreType.POWER, RankScoreType.PVP_WIN)
+        integer(row, path, "min_score", 1, math.maxinteger)
+        integer(row, path, "schedule_type", RankScheduleType.FIXED, RankScheduleType.WEEKLY)
+        local tid = integer(row, path, "reward_tier_id", 1)
+        if not tiers[tid] then error(path .. " unknown reward_tier_id " .. tid, 0) end
+        integer(row, path, "top_n", 1, 100)
+        integer(row, path, "enabled", 0, 1)
+        if row.score_type == RankScoreType.PVP_WIN and row.schedule_type ~= RankScheduleType.WEEKLY then
+            error(path .. " pvp win board requires weekly schedule", 0)
+        end
+        local old = prev_boards and prev_boards[row.board_id]
+        if old and (old.score_type ~= row.score_type or old.schedule_type ~= row.schedule_type) then
+            error(path .. " cannot change score_type or schedule_type", 0)
+        end
+    end)
+    keep_published_ids(prev_boards, boards, "s_rank_board")
+    values.RankBoardID = enum_values("RankBoardID", boards)
+
+    if type(raw.s_rank_period) ~= "table" then error("s_rank_period missing table", 0) end
+    local periods, pcount, seen_period = {}, 0, {}
+    for i, row in pairs(raw.s_rank_period) do
+        if math.type(i) ~= "integer" or i < 1 or type(row) ~= "table" then
+            error("s_rank_period invalid row", 0)
+        end
+        pcount = pcount + 1
+        local bid = integer(row, "s_rank_period", "board_id", 1)
+        local board = boards[bid]
+        if not board or board.schedule_type ~= RankScheduleType.FIXED then
+            error("s_rank_period invalid fixed board " .. bid, 0)
+        end
+        local pid = integer(row, ("s_rank_period[%d]"):format(bid), "period_id", 1, math.maxinteger)
+        local path = ("s_rank_period[%d:%d]"):format(bid, pid)
+        seen_period[bid] = seen_period[bid] or {}
+        if seen_period[bid][pid] then error(path .. " duplicate period_id", 0) end
+        seen_period[bid][pid] = true
+
+        local sday = integer(row, path, "start_day", 0)
+        local eday = integer(row, path, "end_day", 0)
+        local sat = integer(row, path, "start_at", 0, math.maxinteger)
+        local eat = integer(row, path, "end_at", 0, math.maxinteger)
+        local rel = sday > 0 or eday > 0
+        local abs = sat > 0 or eat > 0
+        if rel == abs then error(path .. " must specify either relative days or absolute timestamps", 0) end
+        if rel then
+            if sday < 1 or eday < sday then error(path .. " invalid start_day/end_day", 0) end
+        else
+            if sat < 1 or eat <= sat then error(path .. " invalid start_at/end_at", 0) end
+        end
+
+        local mscore = integer(row, path, "min_score", 0, math.maxinteger)
+        local rtid = integer(row, path, "reward_tier_id", 0)
+        if rtid > 0 and not tiers[rtid] then error(path .. " unknown reward_tier_id", 0) end
+
+        periods[bid] = periods[bid] or {}
+        table.insert(periods[bid], {
+            board_id = bid, period_id = pid,
+            start_day = sday, end_day = eday,
+            start_at = sat, end_at = eat,
+            min_score = mscore > 0 and mscore or board.min_score,
+            reward_tier_id = rtid > 0 and rtid or board.reward_tier_id,
+        })
+    end
+    for i = 1, pcount do
+        if not raw.s_rank_period[i] then error("s_rank_period missing row", 0) end
+    end
+    for bid, list in pairs(periods) do
+        table.sort(list, function(a, b) return a.period_id < b.period_id end)
+    end
+    -- 已发布期次不可删除或修改关键规则（期号开启后不得改号或换规则）。
+    if active.RANK_PERIODS then
+        for bid, old_list in pairs(active.RANK_PERIODS) do
+            local new_map = {}
+            for _, np in ipairs(periods[bid] or {}) do new_map[np.period_id] = np end
+            for _, op in ipairs(old_list) do
+                local np = new_map[op.period_id]
+                if not np then
+                    error(("s_rank_period[%d:%d] cannot remove published period"):format(bid, op.period_id), 0)
+                end
+                for _, k in ipairs({"start_day", "end_day", "start_at", "end_at", "min_score", "reward_tier_id"}) do
+                    if op[k] ~= np[k] then
+                        error(("s_rank_period[%d:%d] cannot mutate %s, use a new period_id"):format(bid, op.period_id, k), 0)
+                    end
+                end
+            end
+        end
+    end
+    return server_cfg, tiers, boards, periods
+end
+
 local function publish(target, raw)
     if type(raw) ~= "table" then error("expected config tables", 0) end
     local species = index(raw, "s_species", "species_id", CONST.TUANTUAN_ID, CONST.TUANTUAN_ID, validate_species)
@@ -467,6 +603,7 @@ local function publish(target, raw)
         ItemReason = enums.ItemReason,
     }
     local types, rules = behavior_config(raw, active, values)
+    local server_cfg, rank_tiers, rank_boards, rank_periods = rank_config(raw, active, items, values)
 
     -- 所有检查和转换已完成，切换期间不让出主线程，已 require 的模块沿用同一个根表。
     target.SPECIES, target.LEVEL_EXP, target.WEAPONS = species, levels, weapons
@@ -475,6 +612,8 @@ local function publish(target, raw)
     target.COUNTERS = counters
     target.ENUMS = values
     target.BEHAVIOR_TYPES, target.BEHAVIOR_RULES = types, rules
+    target.SERVER_CONFIG = server_cfg
+    target.RANK_TIERS, target.RANK_BOARDS, target.RANK_PERIODS = rank_tiers, rank_boards, rank_periods
     return true
 end
 

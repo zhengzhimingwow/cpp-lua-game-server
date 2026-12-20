@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/logger.h"
+#include "core/rank_index.h"
 #include "core/time_util.h"
 #include "core/timer.h"
 #include "db/snapshot_table.h"
@@ -120,6 +121,19 @@ private:
     static int L_DbInsertBattleReplay(lua_State* L);
     static int L_DbLoadBattleReplay(lua_State* L);
     static int L_DbPruneBattleHistory(lua_State* L);
+    static int L_RankUpsert(lua_State* L);
+    static int L_RankGet(lua_State* L);
+    static int L_RankPage(lua_State* L);
+    static int L_RankTop(lua_State* L);
+    static int L_RankStats(lua_State* L);
+    static int L_RankClear(lua_State* L);
+    static int L_DbRankUpsertEntry(lua_State* L);
+    static int L_DbRankInsertPvpWin(lua_State* L);
+    static int L_DbRankInsertRewards(lua_State* L);
+    static int L_DbRankLoadPeriodRewards(lua_State* L);
+    static int L_DbRankEnsureGoldRow(lua_State* L);
+    static int L_DbRankClaimReward(lua_State* L);
+    static int L_DbRankVerifyClaim(lua_State* L);
     static int L_SnapshotTables(lua_State* L);
     static int L_DbLoadRecord(lua_State* L);
     static int L_DbSaveRecord(lua_State* L);
@@ -150,6 +164,7 @@ private:
     std::shared_ptr<Protocol> protocol_;
     std::shared_ptr<game::db::ConfigManager> configs_;
     std::shared_ptr<Database> db_;
+    std::unique_ptr<game::core::RankBoardStore> rank_store_;
     std::unordered_map<std::string, game::db::SnapshotPlan> snapshot_tables_;
     std::unordered_map<game::core::TimerId, int> timer_refs_;
 };

@@ -507,6 +507,10 @@ function M.pvp_challenge(sess, req, conn_id)
 
         -- 挂起后重新校验在线状态、三选一和体力
         if PlayerModules.get(uid) ~= p or not p.conn_id then return end
+        if items.is_claim_busy(uid) then
+            send_error(conn_id, cpp.MessageId.C2S_PvpChallenge, cpp.ErrorCode.ERROR_PLAYER_BUSY)
+            return
+        end
         local cur_f = PlayerFighter.row(uid)
         local cur_a = PlayerArsenal.get(uid)
         if not cur_f or not cur_a then return end

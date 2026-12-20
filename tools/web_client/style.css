@@ -433,6 +433,13 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
   border-color: rgba(255, 152, 152, 0.72);
   color: #ffd1d6;
 }
+.dock-circle.rank {
+  background:
+    radial-gradient(circle at 32% 24%, rgba(255, 240, 150, 0.45), transparent 56%),
+    linear-gradient(180deg, #8a5410, #381e06);
+  border-color: rgba(255, 224, 112, 0.85);
+  color: #fff08a;
+}
 .dock-circle.training {
   background:
     radial-gradient(circle at 32% 24%, rgba(162, 255, 198, 0.32), transparent 56%),

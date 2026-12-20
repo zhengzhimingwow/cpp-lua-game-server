@@ -12,6 +12,7 @@ local async = modules:get("common.async")
 local player = modules:get("gamesvr.player")
 local PlayerBase = modules:get("gamesvr.player_base")
 local pvp = modules:get("gamesvr.pvp")
+local rank = modules:get("gamesvr.rank")
 local monitor = modules:get("gamesvr.monitor")
 
 function OnInit()
@@ -34,6 +35,19 @@ end
 -- 启服同步预载异步 PvP 防守快照，供离线对手匹配直接读取。
 function OnDefenseSnapshot(row)
     pvp.register_snapshot(row)
+end
+
+-- 启服同步预载单服排行榜历史纪录、乐斗首胜与结算奖单。
+function OnRankEntry(row)
+    rank.register_entry(row)
+end
+
+function OnRankPvpWin(row)
+    rank.register_pvp_win(row)
+end
+
+function OnRankReward(row)
+    rank.register_reward(row)
 end
 
 function OnConnect(conn_id, peer_addr)
@@ -94,5 +108,5 @@ function OnShutdown()
 end
 
 function OnFlushRecords()
-    return autosave.flush_all()
+    return autosave.flush_all() + rank.flush_pending()
 end

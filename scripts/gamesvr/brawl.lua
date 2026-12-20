@@ -335,7 +335,8 @@ function M.pve_challenge(sess, req)
     local f = PlayerFighter.row(uid)
     local a = PlayerArsenal.get(uid)
     if not p or not f or not a then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-    if p.modules[PlayerModule.BRAWL].upgrade_in_flight or p.modules[PlayerModule.PVP].in_flight then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+    if p.modules[PlayerModule.BRAWL].upgrade_in_flight or p.modules[PlayerModule.PVP].in_flight or
+        items.is_claim_busy(uid) then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
 
     -- 强制先选完升级盲盒才能开启下一场战斗
     if cfg.CONST.FORCE_PICK_BEFORE_BATTLE and f.pending_pick_cnt > 0 then
