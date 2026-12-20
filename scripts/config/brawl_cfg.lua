@@ -4,6 +4,7 @@ local seed = require("config.enum_seed")
 local enums = require("config.enums")
 local ResetType, BehaviorMode, RewardID = enums.ResetType, enums.BehaviorMode, enums.RewardID
 local RankScoreType, RankScheduleType = enums.RankScoreType, enums.RankScheduleType
+local QuestCategory = enums.QuestCategory
 local M = {}
 local root = package.loaded["config.brawl_cfg"] or M
 
@@ -557,6 +558,59 @@ local function rank_config(raw, active, items, values)
     return server_cfg, tiers, boards, periods
 end
 
+local quest_reset_by_category = {
+    [QuestCategory.DAILY] = ResetType.DAILY,
+    [QuestCategory.WEEKLY] = ResetType.WEEKLY,
+    [QuestCategory.ACHIEVEMENT] = ResetType.PERMANENT,
+}
+
+local function quest_config(raw, active, rules, rewards, items)
+    local previous = active.QUESTS
+    local quests = index(raw, "s_quest", "quest_id", 1, INT_MAX, function(row, path)
+        local cat = integer(row, path, "category", QuestCategory.DAILY, QuestCategory.ACHIEVEMENT)
+        integer(row, path, "sort_order", 0)
+        text(row, path, "title", 48)
+        text(row, path, "desc_text", 128)
+        local rule_id = integer(row, path, "rule_id", 1)
+        local rule = rules[rule_id]
+        if not rule then error(path .. " unknown behavior rule " .. rule_id, 0) end
+        integer(row, path, "enabled", 0, 1)
+        if row.enabled == 1 and rule.enabled ~= 1 then
+            error(path .. " references disabled behavior rule " .. rule_id, 0)
+        end
+        if rule.reset_type ~= quest_reset_by_category[cat] then
+            error(path .. " category incompatible with behavior rule reset_type", 0)
+        end
+        integer(row, path, "target", 1, math.maxinteger)
+        local reward_id = integer(row, path, "reward_id", 1)
+        local pack = rewards[reward_id]
+        if not pack or #pack == 0 then error(path .. " unknown reward_id " .. reward_id, 0) end
+        local old = previous and previous[row.quest_id]
+        if old and old.category ~= cat then
+            error(path .. " cannot change category, use a new quest_id", 0)
+        end
+        row.rewards = {}
+        for i, entry in ipairs(pack) do
+            row.rewards[i] = {
+                item_id = entry.item_id,
+                quantity = entry.quantity,
+                name = items[entry.item_id].name,
+            }
+        end
+    end)
+    keep_published_ids(previous, quests, "s_quest")
+    local quest_list = {}
+    for _, q in pairs(quests) do
+        if q.enabled == 1 then quest_list[#quest_list + 1] = q end
+    end
+    table.sort(quest_list, function(a, b)
+        if a.category ~= b.category then return a.category < b.category end
+        if a.sort_order ~= b.sort_order then return a.sort_order < b.sort_order end
+        return a.quest_id < b.quest_id
+    end)
+    return quests, quest_list
+end
+
 local function publish(target, raw)
     if type(raw) ~= "table" then error("expected config tables", 0) end
     local species = index(raw, "s_species", "species_id", CONST.TUANTUAN_ID, CONST.TUANTUAN_ID, validate_species)
@@ -604,6 +658,7 @@ local function publish(target, raw)
     }
     local types, rules = behavior_config(raw, active, values)
     local server_cfg, rank_tiers, rank_boards, rank_periods = rank_config(raw, active, items, values)
+    local quests, quest_list = quest_config(raw, active, rules, rewards, items)
 
     -- 所有检查和转换已完成，切换期间不让出主线程，已 require 的模块沿用同一个根表。
     target.SPECIES, target.LEVEL_EXP, target.WEAPONS = species, levels, weapons
@@ -614,6 +669,7 @@ local function publish(target, raw)
     target.BEHAVIOR_TYPES, target.BEHAVIOR_RULES = types, rules
     target.SERVER_CONFIG = server_cfg
     target.RANK_TIERS, target.RANK_BOARDS, target.RANK_PERIODS = rank_tiers, rank_boards, rank_periods
+    target.QUESTS, target.QUEST_LIST = quests, quest_list
     return true
 end
 

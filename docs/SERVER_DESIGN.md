@@ -17,6 +17,7 @@
 | 副本、抽奖如何使用免费和付费次数，如何跨日、跨周、换期？ | [玩法次数与周期重置](COUNTERS.md) |
 | Lua 业务标识在哪里定义、如何新增枚举？ | [Lua 枚举](CONFIG_DESIGN.md#lua-枚举) |
 | 如何用一个埋点同时更新任务、活动和成就？ | [玩家行为计数](BEHAVIOR.md) |
+| 每日任务、每周任务和成长成就如何配置、重置、防重领与一键领奖？ | [行为计数与任务接入](BEHAVIOR.md#下游业务接入每日每周任务与成长成就)和[协议说明](CLIENT_PROTOCOL.md#2-消息格式与错误处理) |
 | 如何连接和维护阿里云私有试玩服？ | [ECS 部署与验证](ECS.md) |
 | 如何查看在线人数、Lua 内存、DB 积压和消息、事件耗时？ | [GameSvr 监控统计](MONITORING.md) |
 | 怎么指定模块或批量热更，并验证现有连接？ | [热更操作](LUA_MODULES.md#3-指定模块与批量热更)、[热更新机制](#33-不停机热更新机制规避痛点-1)和[客户端协议测试](../tests/test_client_protocol.py) |
@@ -1377,3 +1378,18 @@ Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，新增�
 * **毛绒/丝绒/摇粒绒渲染与零内缝描边**（[ink.js](../tools/web_client/tuantuan/ink.js)、[actor.js](../tools/web_client/tuantuan/actor.js)）：新增顺垂长毛丝微肌理 + 绒毛柔光晕（`Fur`）、摇粒绒卷粒微肌理（`Accessory`）、暖灰丝绒光泽（`Velour`），轮廓通道改为仅对外缘剪影做极柔收边（彻底消除内部拼装黑线）；五官 1:1 还原阿马杜紧挨椭圆白底黑瞳与细短弯眉，并保留全部痛苦/落泪/悲伤/发怒/眩晕/胜利转鼻动态表情；主角为经典冰蓝配饰（`ICE`），对手镜像自动切换为薄荷绒绿（`MINT`）。同步更新 450×450 双立绘与 [test_tuantuan.mjs](../tests/test_tuantuan.mjs)。
 
 `npm test --prefix tools/tuantuan` 全通过（33 骨骼、15 动作、15 道具、ICE/MINT 配饰、四通道表情、胜利转鼻与双立绘降级零报错），完成 560×560 原图对照、五姿态表情总览与日落天台双象实机核对，并同步上线至阿里云 ECS（http://47.102.44.119/）。
+
+### 每日任务、每周任务与成长成就领奖系统落地
+
+**2026-12-20 · 全栈（SQL + C++ + Proto + Lua + H5）。** 复用既有 [玩家行为计数](BEHAVIOR.md)（`player_behavior`）与 [通用物品与奖励](ITEMS.md)（`player_items`、`ItemReason.QUEST`），完整实现每日任务（5 项）、每周任务（3 项）与成长成就（10 项）闭环：
+
+* **数据库与静态配置**：在 [sql/init.sql](../sql/init.sql) 新增 `d_user_quest`（`game_svr_db`，`period_id / reset_at / claimed_at` 标 `@save`，按 `(user_id, quest_id)` 全量快照 UPSERT）与 `s_quest`（`game_cfg_db`）；在 [sql/cfg_seed.sql](../sql/cfg_seed.sql) 新增 `s_behavior_rule` `202`（每日参与乐斗）与 `203`（本周乐斗胜利）、`s_reward` `11~18` 奖励包及 18 条 `s_quest` 配置。本机开发库已直接同步建表与种子（14 张业务表、17 张配置表）。
+* **C++ 绑定与协议**：在 [lua_db.cpp](../src/script/lua_db.cpp) 暴露 `cpp.db_load_quests`（复用 `LoadProgressRows<DUserQuest>` 过滤过期日/周记录并始终加载永久成就）并接入 `d_user_quest` 全量快照 UPSERT；新增 [proto/client/quest.proto](../proto/client/quest.proto)，在 [messages.proto](../proto/client/messages.proto) 注册 `2501~2506`、在 [errors.proto](../proto/client/errors.proto) 注册 `240~244`（共 41 条客户端消息、36 个错误码）。
+* **Lua 配置与业务**：[brawl_cfg.lua](../scripts/config/brawl_cfg.lua) 强校验 `s_quest` 的 `category ↔ behavior.reset_type` 一致性、`rule_id` / `reward_id` 存在性及热更防删/防改类；[quest.lua](../scripts/gamesvr/quest.lua) 实现登录加载、跨日/跨周重置判定、老角色最高等级/最高通关永久成就保底补齐、排行榜领币互斥锁检查、单条领奖、分类/全量一键领奖及物品上限部分可领回退保护。
+* **H5 商业浮窗与红点**：在 [proto_codec.js](../tools/web_client/proto_codec.js)、[index.html](../tools/web_client/index.html)、[style.css](../tools/web_client/style.css)、[lobby.css](../tools/web_client/lobby.css) 与 [app.js](../tools/web_client/app.js) 新增底栏翡翠绿「📋 任务」图标与实时红点 `#quest-dot`，覆盖式子窗含三分类页签与独立红点、重置倒计时、可领置顶排序、进度条、多物品奖励胶囊、未完成快捷「前往」跳转、单条领奖与「🎁 一键领取」，登录/战后/领悟后自动刷新并同步顶栏金币与背包。
+
+| 验证 | 结果 |
+| --- | --- |
+| Debug 构建与 CTest | 18/18 通过（新增 `quest_system` 覆盖打卡领奖、防重领、多档同规则、跨日/跨周/永久重置、老角色保底、分类与全量一键领、物品上限部分领与回滚、排行榜锁互斥及全模块热更；`test_config.lua` 新增 `s_quest` 非法热更拒绝） |
+| 临时 MySQL + 真 WebSocket E2E | `test_quest_e2e.py`、`test_rank_e2e.py` 与 `test_game_config.py` 全通过，验证登录打卡、踢馆首通、一键领奖、`d_user_quest` 落库与重启防重领 |
+| H5 回归与视觉验收 | `npm test --prefix tools/tuantuan` 通过；Chrome 连接本机真实 `game_server` + MySQL 完成 `1280×720`（红点、每日/每周/成就三页签、一键领奖后金币 `0 -> 30` 与红点清零）及 `660×320` 移动端横屏截图验收，零报错零遮挡 |

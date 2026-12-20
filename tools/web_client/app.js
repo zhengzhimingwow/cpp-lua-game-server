@@ -39,6 +39,11 @@ const DRAWERS = {
     title: "单服排行榜 · 周期发奖",
     meta: () => (state.rankUnclaimed > 0 ? `有 ${state.rankUnclaimed} 份待领金币` : "同分先到者排前"),
   },
+  quest: {
+    emblem: "📋",
+    title: "任务与成就 · 领奖中心",
+    meta: () => (state.questClaimable > 0 ? `可领 ${state.questClaimable} 项奖励` : "完成挑战领丰厚道具"),
+  },
   training: { emblem: "🎯", title: "道场试招 · 道具演武", meta: () => "15 件搞笑趣味道具" },
   guide: { emblem: "📖", title: "十霸图鉴", meta: () => "登录后逐关挑战" },
 };
@@ -76,6 +81,12 @@ const state = {
   rankListInFlight: false,
   rankListDirty: false,
   rankClaimPending: false,
+  quests: [],
+  questTab: 1,
+  questClaimable: 0,
+  questCounts: { 1: 0, 2: 0, 3: 0 },
+  questServerTime: 0,
+  questClaimPending: false,
 };
 
 let director = null;
@@ -113,6 +124,7 @@ const sock = new GameSocket({
     state.upgradePending = false;
     state.rankListInFlight = false;
     state.rankClaimPending = false;
+    state.questClaimPending = false;
     const msg = ERROR_CODE[err.code] || `错误码 ${err.code}`;
     toast(msg, "error");
     if (state.profile && [220, 221, 222].includes(err.code)) refreshStageUses();
@@ -133,6 +145,7 @@ const sock = new GameSocket({
       sock.send("C2S_BattleRecordList", {});
       sock.send("C2S_ItemList", {});
       sock.send("C2S_RankPeriods", {});
+      sock.send("C2S_QuestList", {});
       refreshStageUses();
     } else if (name === "S2C_CounterList" && payload.counter_id === 1) {
       state.stageUses = new Map(payload.usages.map(u => [Number(u.scope_id), u]));
@@ -167,6 +180,9 @@ const sock = new GameSocket({
       }
       if (state.activeDrawer === "rank" && state.rankTab !== "rewards") {
         requestRankList(true);
+      }
+      if (sock.ws?.readyState === WebSocket.OPEN) {
+        sock.send("C2S_QuestList", {});
       }
     } else if (name === "S2C_PvpTargetList") {
       state.pvpTargets = payload.targets || [];
@@ -236,6 +252,31 @@ const sock = new GameSocket({
         sock.send("C2S_RankRewards", { page: 1, page_size: 30 });
       } else {
         requestRankList(false);
+      }
+    } else if (name === "S2C_QuestList") {
+      applyQuestSnapshot(payload);
+    } else if (name === "S2C_ClaimQuest") {
+      state.questClaimPending = false;
+      sfx.play("levelup");
+      const gains = formatGrantedItems(payload.granted);
+      toast(`🎉 领取【${payload.quest.title}】成功！${gains}`, "success");
+      const idx = state.quests.findIndex(q => q.quest_id === payload.quest.quest_id);
+      if (idx >= 0) state.quests[idx] = payload.quest;
+      recomputeQuestCounts();
+      renderQuestBadges();
+      renderQuestList();
+      refreshDrawerMeta();
+      if (sock.ws?.readyState === WebSocket.OPEN) {
+        sock.send("C2S_ItemList", {});
+      }
+    } else if (name === "S2C_ClaimAllQuests") {
+      state.questClaimPending = false;
+      sfx.play("levelup");
+      const gains = formatGrantedItems(payload.granted);
+      toast(`🎁 一键领取 ${payload.claimed_quest_ids.length} 项奖励！${gains}`, "success");
+      applyQuestSnapshot(payload);
+      if (sock.ws?.readyState === WebSocket.OPEN) {
+        sock.send("C2S_ItemList", {});
       }
     }
   },
@@ -315,6 +356,9 @@ function openDrawer(name) {
     if (state.rankTab === "rewards") {
       sock.send("C2S_RankRewards", { page: 1, page_size: 30 });
     }
+  } else if (name === "quest") {
+    sock.send("C2S_QuestList", {});
+    renderQuestList();
   }
 }
 
@@ -707,6 +751,167 @@ function claimRankReward(boardId, periodId) {
   sock.send("C2S_ClaimRankReward", { board_id: boardId, period_id: periodId });
 }
 
+// ==================== 📋 每日任务、每周任务与成长成就渲染 ====================
+function formatGrantedItems(list) {
+  return (list || []).map(i => `${i.name} +${i.quantity.toString()}`).join(" · ");
+}
+
+function applyQuestSnapshot(payload) {
+  state.quests = payload.quests || [];
+  state.questClaimable = payload.claimable_count || 0;
+  state.questCounts = {
+    1: payload.daily_claimable || 0,
+    2: payload.weekly_claimable || 0,
+    3: payload.achievement_claimable || 0,
+  };
+  state.questServerTime = Number(payload.server_time || 0);
+  renderQuestBadges();
+  renderQuestList();
+  refreshDrawerMeta();
+}
+
+function recomputeQuestCounts() {
+  const counts = { 1: 0, 2: 0, 3: 0 };
+  let total = 0;
+  for (const q of state.quests) {
+    if (q.reached && !q.claimed) {
+      total += 1;
+      if (counts[q.category] !== undefined) counts[q.category] += 1;
+    }
+  }
+  state.questClaimable = total;
+  state.questCounts = counts;
+}
+
+function renderQuestBadges() {
+  const setBadge = (id, count) => {
+    const el = $(id);
+    if (!el) return;
+    if (count > 0) {
+      el.textContent = String(count);
+      el.classList.remove("hidden");
+    } else {
+      el.classList.add("hidden");
+    }
+  };
+  setBadge("quest-dot", state.questClaimable);
+  setBadge("quest-dot-1", state.questCounts[1]);
+  setBadge("quest-dot-2", state.questCounts[2]);
+  setBadge("quest-dot-3", state.questCounts[3]);
+}
+
+function formatQuestReset(resetAt, now) {
+  const ts = Number(resetAt || 0);
+  if (ts <= 0) return "永久成就 · 达成即可领取";
+  const left = Math.max(0, ts - Number(now || Math.floor(Date.now() / 1000)));
+  const days = Math.floor(left / 86400);
+  const hrs = Math.floor((left % 86400) / 3600);
+  const mins = Math.floor((left % 3600) / 60);
+  return days > 0 ? `距重置 ${days}天${hrs}小时` : `距重置 ${hrs}小时${mins}分`;
+}
+
+function switchQuestTab(cat) {
+  state.questTab = Number(cat) || 1;
+  document.querySelectorAll("[data-quest-tab]").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.questTab) === state.questTab);
+  });
+  renderQuestList();
+}
+
+function jumpForQuest(q) {
+  if (q.quest_id === 1004 || q.quest_id === 2003 || q.quest_id === 3008 || q.quest_id === 3009) {
+    openDrawer("pvp");
+    return;
+  }
+  if (q.quest_id === 3010 && state.profile?.pending_upgrade?.remaining_count > 0) {
+    closeDrawer();
+    openUpgradeModalIfNeeded();
+    return;
+  }
+  openDrawer("pve");
+}
+
+function renderQuestList() {
+  const listEl = $("quest-list");
+  if (!listEl) return;
+  const cat = state.questTab;
+  const rows = state.quests.filter(q => q.category === cat);
+  const claimedCnt = rows.filter(q => q.claimed).length;
+  const claimableCnt = rows.filter(q => q.reached && !q.claimed).length;
+
+  $("quest-summary").textContent = `已完成 ${claimedCnt} / ${rows.length}${claimableCnt > 0 ? ` · 待领 ${claimableCnt}` : ""}`;
+  const sampleReset = rows.find(q => Number(q.reset_at || 0) > 0)?.reset_at || 0n;
+  $("quest-reset-tip").textContent = formatQuestReset(sampleReset, state.questServerTime);
+
+  const claimAllBtn = $("btn-quest-claim-all");
+  claimAllBtn.disabled = claimableCnt === 0 || state.questClaimPending;
+  claimAllBtn.textContent = claimableCnt > 0 ? `🎁 一键领取 (${claimableCnt})` : "🎁 一键领取";
+
+  if (!rows.length) {
+    listEl.innerHTML = '<div class="empty-tip">暂无任务数据，正在同步最新进度...</div>';
+    return;
+  }
+
+  // 排序：可领取置顶 → 进行中 → 已领取垫底，同状态保持配置顺序
+  const ordered = [...rows].sort((a, b) => {
+    const rankOf = (x) => (x.reached && !x.claimed ? 0 : !x.claimed ? 1 : 2);
+    const ra = rankOf(a), rb = rankOf(b);
+    if (ra !== rb) return ra - rb;
+    if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+    return a.quest_id - b.quest_id;
+  });
+
+  listEl.innerHTML = ordered.map((q) => {
+    const claimable = q.reached && !q.claimed;
+    const prog = Number(q.progress || 0n);
+    const target = Math.max(1, Number(q.target || 1n));
+    const shownProg = Math.min(prog, target);
+    const pct = Math.min(100, Math.round((shownProg / target) * 100));
+    const rewardsHtml = (q.rewards || []).map(r => (
+      `<span class="quest-reward-pill">${itemIconSvg(r.item_id)}${escapeHtml(r.name)} ×${r.quantity.toString()}</span>`
+    )).join("");
+    let actionHtml;
+    if (q.claimed) {
+      actionHtml = '<span class="claimed-pill">✓ 已领取</span>';
+    } else if (claimable) {
+      actionHtml = `<button class="btn-claim-gold btn-quest-claim" data-qid="${q.quest_id}" type="button">🎁 领奖</button>`;
+    } else {
+      actionHtml = `<button class="btn-quest-go" data-qid="${q.quest_id}" type="button">前往 ▸</button>`;
+    }
+    return `
+      <article class="quest-card ${claimable ? "claimable" : ""} ${q.claimed ? "claimed" : ""}">
+        <div class="quest-main">
+          <div class="quest-head">
+            <span class="quest-title">${escapeHtml(q.title)}</span>
+            ${claimable ? '<span class="tag-next">可领取</span>' : ""}
+          </div>
+          <div class="quest-desc">${escapeHtml(q.desc_text)}</div>
+          <div class="quest-prog-row">
+            <div class="quest-prog-bar"><div class="quest-prog-fill" style="width:${pct}%"></div></div>
+            <span class="quest-prog-txt">${shownProg} / ${target}</span>
+          </div>
+          <div class="quest-rewards">${rewardsHtml}</div>
+        </div>
+        ${actionHtml}
+      </article>
+    `;
+  }).join("");
+
+  listEl.querySelectorAll(".btn-quest-claim").forEach((btn) => {
+    btn.onclick = () => {
+      if (state.questClaimPending || !state.profile) return;
+      state.questClaimPending = true;
+      sock.send("C2S_ClaimQuest", { quest_id: Number(btn.dataset.qid) });
+    };
+  });
+  listEl.querySelectorAll(".btn-quest-go").forEach((btn) => {
+    btn.onclick = () => {
+      const q = state.quests.find(x => x.quest_id === Number(btn.dataset.qid));
+      if (q) jumpForQuest(q);
+    };
+  });
+}
+
 function renderGuideStages() {
   $("guide-list").innerHTML = PVE_STAGES.map((st) => `
     <article class="stage-card">
@@ -1062,6 +1267,7 @@ async function handleBattleResult(payload, isPvp = false) {
     if (state.activeDrawer === "rank" && state.rankTab !== "rewards") {
       requestRankList(true);
     }
+    sock.send("C2S_QuestList", {});
   }
   if (!completed) return;
 
@@ -1251,6 +1457,19 @@ window.addEventListener("DOMContentLoaded", () => {
   $("btn-rec-refresh").onclick = () => { if (state.profile) sock.send("C2S_BattleRecordList", {}); };
   $("btn-refresh").onclick = () => { if (state.profile) sock.send("C2S_FighterInfo", {}); };
   $("btn-items").onclick = () => { if (state.profile) sock.send("C2S_ItemList", {}); };
+
+  // 任务与成就浮窗交互
+  document.querySelectorAll("[data-quest-tab]").forEach((btn) => {
+    btn.onclick = () => switchQuestTab(btn.dataset.questTab);
+  });
+  $("btn-quest-refresh").onclick = () => {
+    if (state.profile) sock.send("C2S_QuestList", {});
+  };
+  $("btn-quest-claim-all").onclick = () => {
+    if (state.questClaimPending || !state.profile) return;
+    state.questClaimPending = true;
+    sock.send("C2S_ClaimAllQuests", { category: state.questTab });
+  };
 
   // 单服排行榜浮窗交互
   document.querySelectorAll("[data-rank-tab]").forEach((btn) => {

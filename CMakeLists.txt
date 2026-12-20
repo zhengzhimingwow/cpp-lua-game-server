@@ -224,6 +224,10 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rank_e2e.py"
                     "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
         set_tests_properties(rank_e2e PROPERTIES TIMEOUT 120)
+        add_test(NAME quest_e2e
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_quest_e2e.py"
+                    "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
+        set_tests_properties(quest_e2e PROPERTIES TIMEOUT 120)
     endif()
     add_executable(test_async tests/test_async.cpp)
     target_link_libraries(test_async PRIVATE game_base)
@@ -244,6 +248,7 @@ if(BUILD_TESTING)
     add_test(NAME player_counters COMMAND test_module_manager --counters)
     add_test(NAME player_behavior COMMAND test_module_manager --behavior)
     add_test(NAME rank_system COMMAND test_module_manager --rank)
+    add_test(NAME quest_system COMMAND test_module_manager --quest)
     add_test(NAME monitor COMMAND test_module_manager --monitor)
     add_test(NAME module_lifecycle
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_module_lifecycle.py"

@@ -184,6 +184,7 @@ void LuaEngine::RegisterCppModule() {
         {"db_load_items",             &LuaEngine::L_DbLoadItems},
         {"db_load_counters",          &LuaEngine::L_DbLoadCounters},
         {"db_load_behaviors",         &LuaEngine::L_DbLoadBehaviors},
+        {"db_load_quests",            &LuaEngine::L_DbLoadQuests},
         {"db_insert_arsenal",         &LuaEngine::L_DbInsertArsenal},
         {"db_upsert_defense_snapshot",&LuaEngine::L_DbUpsertDefenseSnapshot},
         {"db_insert_battle_record",   &LuaEngine::L_DbInsertBattleRecord},

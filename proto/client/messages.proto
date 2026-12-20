@@ -5,6 +5,7 @@ package game.client;
 import "client/errors.proto";
 import public "client/brawl.proto";
 import public "client/rank.proto";
+import public "client/quest.proto";
 
 // WebSocket 二进制消息起始的 16 位大端消息号。MSG_C2S_HERO_LEVEL_UP 对应 C2S_HeroLevelUp。
 enum MessageId {
@@ -54,6 +55,14 @@ enum MessageId {
   MSG_S2C_RANK_REWARDS = 2406;
   MSG_C2S_CLAIM_RANK_REWARD = 2407;
   MSG_S2C_CLAIM_RANK_REWARD = 2408;
+
+  // 2501~2506：每日任务、每周任务与成长成就
+  MSG_C2S_QUEST_LIST = 2501;
+  MSG_S2C_QUEST_LIST = 2502;
+  MSG_C2S_CLAIM_QUEST = 2503;
+  MSG_S2C_CLAIM_QUEST = 2504;
+  MSG_C2S_CLAIM_ALL_QUESTS = 2505;
+  MSG_S2C_CLAIM_ALL_QUESTS = 2506;
 }
 
 // request_id 是触发错误的原始消息号，不是流水号。

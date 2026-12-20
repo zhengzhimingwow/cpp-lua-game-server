@@ -5,6 +5,7 @@
 local brawl = require("gamesvr.brawl")
 local pvp = require("gamesvr.pvp")
 local rank = require("gamesvr.rank")
+local quest = require("gamesvr.quest")
 local items = require("gamesvr.player_items")
 local counters = require("gamesvr.player_counters")
 local behavior = require("gamesvr.player_behavior")
@@ -110,6 +111,18 @@ end
 
 function M.C2S_ClaimRankReward(sess, req, conn_id)
     return rank.claim_reward(sess, req, conn_id)
+end
+
+function M.C2S_QuestList(sess)
+    return quest.list(sess)
+end
+
+function M.C2S_ClaimQuest(sess, req)
+    return quest.claim(sess, req)
+end
+
+function M.C2S_ClaimAllQuests(sess, req)
+    return quest.claim_all(sess, req)
 end
 
 function M.on_close(conn_id, reason)

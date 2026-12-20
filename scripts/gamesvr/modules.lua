@@ -15,7 +15,8 @@ local function valid_config(mod)
     for _, name in ipairs({"CONST", "FALLBACK_BOOSTS", "SPECIES", "LEVEL_EXP", "WEAPONS", "SKILLS", "PVE_STAGES",
                            "ITEMS", "REWARDS", "SHOW_ZERO", "ENUMS", "ItemID", "BehaviorType", "CounterID",
                            "RankBoardID", "COUNTERS", "BEHAVIOR_TYPES", "BEHAVIOR_RULES",
-                           "SERVER_CONFIG", "RANK_TIERS", "RANK_BOARDS", "RANK_PERIODS"}) do
+                           "SERVER_CONFIG", "RANK_TIERS", "RANK_BOARDS", "RANK_PERIODS",
+                           "QUESTS", "QUEST_LIST"}) do
         assert(type(rawget(mod, name)) == "table", "missing configuration " .. name)
     end
     return type(rawget(mod, "reload")) == "function"
@@ -99,9 +100,13 @@ return {
     {name = "gamesvr.player_behavior", player_key = PlayerModule.BEHAVIOR,
         deps = {"common.async", "common.autosave", "config.brawl_cfg"},
         validate = valid_behavior},
+    {name = "gamesvr.quest", player_key = PlayerModule.QUEST,
+        deps = {"common.async", "common.autosave", "config.brawl_cfg",
+            "gamesvr.player_base", "gamesvr.player_fighter", "gamesvr.player_items", "gamesvr.player_behavior"},
+        validate = exports("on_player_load", "list", "claim", "claim_all")},
     {name = "gamesvr.player", validate = exports("create", "load", "get", "flush", "logout", "on_day"), deps = {
         "gamesvr.player_base", "gamesvr.player_fighter", "gamesvr.player_arsenal", "gamesvr.player_items",
-        "gamesvr.player_counters", "gamesvr.player_behavior",
+        "gamesvr.player_counters", "gamesvr.player_behavior", "gamesvr.quest",
     }},
     {name = "gamesvr.brawl_engine", deps = {"config.brawl_cfg"},
         validate = exports("new_rng", "calc_stats", "roll_upgrade_options", "roll_stat_growth", "simulate")},
@@ -115,7 +120,7 @@ return {
     {name = "gamesvr.rank", player_key = PlayerModule.RANK,
         deps = {"common.async", "config.brawl_cfg", "gamesvr.player_base", "gamesvr.player_fighter", "gamesvr.player_items"},
         validate = valid_rank},
-    {name = "gamesvr.handler", deps = {"gamesvr.brawl", "gamesvr.pvp", "gamesvr.rank"}, validate = valid_handlers},
+    {name = "gamesvr.handler", deps = {"gamesvr.brawl", "gamesvr.pvp", "gamesvr.rank", "gamesvr.quest"}, validate = valid_handlers},
     {name = "gamesvr.monitor", deps = {"gamesvr.player"},
         validate = exports("on_start", "snapshot", "dump", "on_minute", "on_shutdown")},
 }

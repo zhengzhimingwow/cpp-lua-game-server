@@ -39,6 +39,12 @@ export const MSG_ID = {
   S2C_RankRewards: 2406,
   C2S_ClaimRankReward: 2407,
   S2C_ClaimRankReward: 2408,
+  C2S_QuestList: 2501,
+  S2C_QuestList: 2502,
+  C2S_ClaimQuest: 2503,
+  S2C_ClaimQuest: 2504,
+  C2S_ClaimAllQuests: 2505,
+  S2C_ClaimAllQuests: 2506,
 };
 
 export const MSG_NAME_BY_ID = Object.fromEntries(
@@ -77,6 +83,11 @@ export const ERROR_CODE = {
   233: "本期排名奖励已领取",
   234: "金币将超出持有上限，请先消耗后再领取",
   235: "该期正在结算中，请稍后重试",
+  240: "任务或成就不存在或未启用",
+  241: "任务进度尚未达标",
+  242: "该奖励已经领取过了",
+  243: "当前没有可一键领取的奖励",
+  244: "背包中部分物品将超出持有上限，请先消耗后再领取",
 };
 
 const utf8Enc = new TextEncoder();
@@ -469,6 +480,50 @@ const SCHEMAS = {
   S2C_ClaimRankReward: {
     1: ["record", "RankRewardRecord"],
     2: ["gold_balance", "int64"],
+  },
+  QuestEntry: {
+    1: ["quest_id", "int32"],
+    2: ["category", "int32"],
+    3: ["sort_order", "int32"],
+    4: ["title", "string"],
+    5: ["desc_text", "string"],
+    6: ["progress", "int64"],
+    7: ["target", "int64"],
+    8: ["reached", "bool"],
+    9: ["claimed", "bool"],
+    10: ["claimed_at", "int64"],
+    11: ["reset_at", "int64"],
+    12: ["rewards", "ItemAmount", true],
+  },
+  C2S_QuestList: {},
+  S2C_QuestList: {
+    1: ["quests", "QuestEntry", true],
+    2: ["claimable_count", "int32"],
+    3: ["daily_claimable", "int32"],
+    4: ["weekly_claimable", "int32"],
+    5: ["achievement_claimable", "int32"],
+    6: ["server_time", "int64"],
+  },
+  C2S_ClaimQuest: {
+    1: ["quest_id", "int32"],
+  },
+  S2C_ClaimQuest: {
+    1: ["quest", "QuestEntry"],
+    2: ["granted", "ItemAmount", true],
+    3: ["claimable_count", "int32"],
+  },
+  C2S_ClaimAllQuests: {
+    1: ["category", "int32"],
+  },
+  S2C_ClaimAllQuests: {
+    1: ["claimed_quest_ids", "int32", true],
+    2: ["granted", "ItemAmount", true],
+    3: ["quests", "QuestEntry", true],
+    4: ["claimable_count", "int32"],
+    5: ["daily_claimable", "int32"],
+    6: ["weekly_claimable", "int32"],
+    7: ["achievement_claimable", "int32"],
+    8: ["server_time", "int64"],
   },
 };
 

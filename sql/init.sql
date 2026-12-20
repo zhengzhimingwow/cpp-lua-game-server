@@ -212,6 +212,18 @@ CREATE TABLE IF NOT EXISTS `d_rank_reward` (
     KEY `idx_user_claim` (`user_id`, `claimed_at`, `server_id`, `board_id`, `period_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服排行榜结算奖单';
 
+-- 14. 玩家任务与成就领奖记录（按需建行，周期任务跨期覆盖，永久成就终身仅领一次）
+CREATE TABLE IF NOT EXISTS `d_user_quest` (
+    `user_id`    BIGINT NOT NULL COMMENT '玩家ID(分片键)',
+    `quest_id`   INT    NOT NULL COMMENT '任务/成就ID',
+    `period_id`  BIGINT NOT NULL DEFAULT 0 COMMENT '已领取期号(0=永久成就)', -- @save
+    `reset_at`   BIGINT NOT NULL DEFAULT 0 COMMENT '该期失效时间戳(0=永久)', -- @save
+    `claimed_at` BIGINT NOT NULL DEFAULT 0 COMMENT '领取时间戳(秒)', -- @save
+    `updated_at` BIGINT NOT NULL DEFAULT 0 COMMENT '最后更新时间戳(秒)',
+    PRIMARY KEY (`user_id`, `quest_id`),
+    KEY `idx_user_reset` (`user_id`, `reset_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家任务与成就领奖记录';
+
 -- ============================================================================
 -- 静态配置库表结构 (game_cfg_db)
 -- ============================================================================
@@ -398,6 +410,19 @@ CREATE TABLE IF NOT EXISTS `s_rank_reward_tier` (
     `gold`      BIGINT NOT NULL DEFAULT 0 COMMENT '奖励金币数量',
     PRIMARY KEY (`tier_id`, `rank_from`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服排行榜奖励档位配置';
+
+CREATE TABLE IF NOT EXISTS `s_quest` (
+    `quest_id`   INT          NOT NULL COMMENT '任务/成就ID(1001~每日 2001~每周 3001~成就)',
+    `category`   INT          NOT NULL DEFAULT 0 COMMENT '分类: 1=每日任务 2=每周任务 3=成长成就',
+    `sort_order` INT          NOT NULL DEFAULT 0 COMMENT '同分类内排序权重',
+    `title`      VARCHAR(48)  NOT NULL COMMENT '任务标题',
+    `desc_text`  VARCHAR(128) NOT NULL COMMENT '任务描述文案',
+    `rule_id`    INT          NOT NULL DEFAULT 0 COMMENT '关联 s_behavior_rule.rule_id',
+    `target`     BIGINT       NOT NULL DEFAULT 0 COMMENT '领奖所需目标进度(>0)',
+    `reward_id`  INT          NOT NULL DEFAULT 0 COMMENT '关联 s_reward.reward_id',
+    `enabled`    INT          NOT NULL DEFAULT 0 COMMENT '1=启用 0=停用',
+    PRIMARY KEY (`quest_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='每日任务每周任务与成长成就配置表';
 
 USE `game_svr_db`;
 

@@ -29,6 +29,7 @@ using game::db::generated::DUserFighter;
 using game::db::generated::DUserItem;
 using game::db::generated::DUserCounter;
 using game::db::generated::DUserBehavior;
+using game::db::generated::DUserQuest;
 
 int Reject(lua_State* L, const char* reason) {
     lua_pushboolean(L, false);
@@ -494,7 +495,8 @@ int LuaEngine::L_SnapshotTables(lua_State* L) {
         lua_setfield(L, -2, "shard_key");
         PushColumns(L, table.keys);
         lua_setfield(L, -2, "keys");
-        lua_pushboolean(L, name == DUserCounter::kTable || name == DUserBehavior::kTable);
+        lua_pushboolean(L, name == DUserCounter::kTable || name == DUserBehavior::kTable ||
+                           name == DUserQuest::kTable);
         lua_setfield(L, -2, "full_snapshot");
         PushColumns(L, table.fields);
         lua_setfield(L, -2, "fields");
@@ -527,6 +529,7 @@ int LuaEngine::SubmitRecord(lua_State* L, bool save) {
     const bool item = table->name == DUserItem::kTable;
     const bool counter = table->name == DUserCounter::kTable;
     const bool behavior = table->name == DUserBehavior::kTable;
+    const bool quest = table->name == DUserQuest::kTable;
     if (item && save) {
         // BindUpdate 绑定可写列和时间，BindKeys 追加复合键。首次获得物品时没有旧行。
         static_assert(DUserItem::kWritable.size() == 1 &&
@@ -573,10 +576,27 @@ int LuaEngine::SubmitRecord(lua_State* L, bool save) {
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?) AS incoming ON DUPLICATE KEY UPDATE "
             "period_id = incoming.period_id, reset_at = incoming.reset_at, "
             "free_used = incoming.free_used, paid_used = incoming.paid_used, updated_at = incoming.updated_at");
+    } else if (quest && save) {
+        static_assert(DUserQuest::kWritable.size() == 3 &&
+                      DUserQuest::kColumns[DUserQuest::kWritable[0]].name == "period_id" &&
+                      DUserQuest::kColumns[DUserQuest::kWritable[1]].name == "reset_at" &&
+                      DUserQuest::kColumns[DUserQuest::kWritable[2]].name == "claimed_at" &&
+                      DUserQuest::kColumns[DUserQuest::kKeys[0]].name == "user_id" &&
+                      DUserQuest::kColumns[DUserQuest::kKeys[1]].name == "quest_id");
+        if (params.size() != 6 || params[0].IntVal() < 0 || params[1].IntVal() < 0 ||
+            (params[0].IntVal() == 0) != (params[1].IntVal() == 0) ||
+            params[2].IntVal() <= 0 || shard <= 0 || params[5].IntVal() <= 0)
+            return Reject(L, "invalid_fields");
+        update = game::db::SqlTemplate(
+            "INSERT INTO d_user_quest (period_id, reset_at, claimed_at, updated_at, user_id, quest_id) "
+            "VALUES (?, ?, ?, ?, ?, ?) AS incoming ON DUPLICATE KEY UPDATE "
+            "period_id = incoming.period_id, reset_at = incoming.reset_at, "
+            "claimed_at = incoming.claimed_at, updated_at = incoming.updated_at");
     }
     lua_pushvalue(L, cb);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    auto callback = [weak = std::weak_ptr(engine->db_), engine, table, ref, save, upsert = item || counter || behavior](game::db::DBResult r) {
+    auto callback = [weak = std::weak_ptr(engine->db_), engine, table, ref, save,
+                     upsert = item || counter || behavior || quest](game::db::DBResult r) {
         // MySQL 对更新既有行的 UPSERT 返回 2，实际只确认一条快照。
         if (upsert && save && r.ok && r.affected_rows == 2) r.affected_rows = 1;
         if (!weak.expired()) engine->OnRecordResult(ref, save, r, *table);
@@ -778,6 +798,12 @@ int LuaEngine::L_DbLoadBehaviors(lua_State* L) {
     return LoadProgressRows<DUserBehavior>(L,
         "SELECT user_id, rule_id, period_id, reset_at, progress, updated_at "
         "FROM d_user_behavior WHERE user_id = ? AND (reset_at = 0 OR reset_at > ?)", "db_load_behaviors");
+}
+
+int LuaEngine::L_DbLoadQuests(lua_State* L) {
+    return LoadProgressRows<DUserQuest>(L,
+        "SELECT user_id, quest_id, period_id, reset_at, claimed_at, updated_at "
+        "FROM d_user_quest WHERE user_id = ? AND (reset_at = 0 OR reset_at > ?)", "db_load_quests");
 }
 
 int LuaEngine::L_DbLoadArsenal(lua_State* L) {

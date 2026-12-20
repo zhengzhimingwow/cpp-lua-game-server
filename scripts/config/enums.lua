@@ -12,6 +12,7 @@ local PlayerModule = {
     BRAWL = "brawl",
     PVP = "pvp",
     RANK = "rank",
+    QUEST = "quest",
 }
 
 ---@enum ItemReason
@@ -46,6 +47,9 @@ local RankScheduleType = { FIXED = 1, WEEKLY = 2 }
 ---@enum RankPeriodStatus
 local RankPeriodStatus = { ACTIVE = 1, SETTLING = 2, SETTLED = 3, UPCOMING = 4 }
 
+---@enum QuestCategory
+local QuestCategory = { DAILY = 1, WEEKLY = 2, ACHIEVEMENT = 3 }
+
 return {
     PlayerModule = Enum.readonly("PlayerModule", PlayerModule),
     ItemReason = Enum.readonly("ItemReason", ItemReason),
@@ -56,4 +60,5 @@ return {
     RankScoreType = Enum.readonly("RankScoreType", RankScoreType),
     RankScheduleType = Enum.readonly("RankScheduleType", RankScheduleType),
     RankPeriodStatus = Enum.readonly("RankPeriodStatus", RankPeriodStatus),
+    QuestCategory = Enum.readonly("QuestCategory", QuestCategory),
 }

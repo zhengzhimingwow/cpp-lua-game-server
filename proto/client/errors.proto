@@ -45,4 +45,11 @@ enum ErrorCode {
   ERROR_RANK_REWARD_CLAIMED = 233; // 该期排名奖励已领取。
   ERROR_RANK_GOLD_OVERFLOW = 234;  // 金币将超出持有上限，请先消耗后再领取。
   ERROR_RANK_SETTLING = 235;       // 该期正在结算中，请稍后重试。
+
+  // 240~249：每日任务、每周任务与成长成就
+  ERROR_QUEST_NOT_FOUND = 240;       // 任务或成就不存在或未启用。
+  ERROR_QUEST_NOT_REACHED = 241;     // 任务进度尚未达标。
+  ERROR_QUEST_ALREADY_CLAIMED = 242; // 当前周期或永久成就奖励已领取。
+  ERROR_QUEST_NONE_CLAIMABLE = 243;  // 当前没有可一键领取的达标任务。
+  ERROR_QUEST_ITEM_LIMIT = 244;      // 物品将超出持有上限，请先消耗后再领取。
 }

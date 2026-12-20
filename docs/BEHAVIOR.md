@@ -40,7 +40,7 @@ local ok, result = Behavior.record(uid, BehaviorType.DRAW, {pool = 2, amount = 1
 | 行为 | 参数 | 默认规则 |
 | --- | --- | --- |
 | `BehaviorType.PVE` | `stage_id:int,won:bool,first_clear:bool` | 101 日场次、102 周胜场、103 最高通关、104 活动期第三关及以上胜场、105 总场次 |
-| `BehaviorType.PVP` | `target_uid:int,won:bool,revenge:bool` | 201 主动挑战真人胜场。机器人 UID 为 0 |
+| `BehaviorType.PVP` | `target_uid:int,won:bool,revenge:bool` | 201 主动挑战真人胜场、202 每日参与乐斗、203 本周乐斗胜利。机器人 UID 为 0 |
 | `BehaviorType.ITEM` | `item_id:ItemID,direction:ItemDirection,quantity:int,reason:ItemReason,counter_id:CounterID` | 301 每日踢馆获得金币、302 踢馆购买次数消耗金币。每种物品按实际净变化各报一次，方向为 `GAIN` 或 `SPEND` |
 | `BehaviorType.LEVEL` | `level:int,delta:int` | 401 升级后的最高等级。连升多级只上报一次 |
 | `BehaviorType.LOGIN` | `is_new:bool` | 501 当日成功登录次数。重登也计入 |
@@ -74,6 +74,14 @@ local entries = Behavior.list(uid, {701, 702, 703})
 发生变化时，一次上报的所有进度先更新，再派发一次 `BEHAVIOR_CHANGED(uid, type_id, changes)`。每项包含 `rule_id, period_id, before, after, crossed`，按规则号升序排列。`crossed` 只在本次更新满足 `before < target <= after` 时为真。配置调低目标和周期切换不会补发通知，任务打开时应查询当前进度。任务或活动自行记录领取状态、校验重复领取并发奖。
 
 `d_user_behavior` 每个角色、每条规则只存一行当前快照。登录加载永久和未过期进度，跨周期读取为零，首次变化时才创建或覆盖旧行。沿用[自动存盘](PLAYER_DATA_DESIGN.md)，进程异常退出只能恢复已提交数据。
+
+## 下游业务接入：每日/每周任务与成长成就
+
+[任务与成就模块](../scripts/gamesvr/quest.lua)直接复用 `s_behavior_rule`（按 `s_quest.rule_id` 关联）与 `s_reward`（按 `s_quest.reward_id` 发奖），仅在 `d_user_quest` 记录每个 `(user_id, quest_id)` 的已领期号、失效时间与领取时间戳（全量快照 UPSERT）：
+
+- 分类与重置周期强绑定：`每日任务(1) ↔ DAILY`、`每周任务(2) ↔ WEEKLY`、`成长成就(3) ↔ PERMANENT`，配置热更校验防止跨类混用。
+- 老角色对于永久 `MAX` 成就（最高通关关卡、最高等级）在读取进度时自动与当前角色档案取最大值，确保已有老账号升级后无需重打即可领奖。
+- 领奖走 `PlayerItems.grant(..., ItemReason.QUEST)`，与排行榜原子领币锁互斥，物品触及上限时不误标已领（一键领取按序发放可容纳的任务并保留超限项待领）。
 
 ## 验证
 

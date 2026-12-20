@@ -204,6 +204,7 @@ do
     cpp.db_load_items = function(_, cb) cb(true, {}, 0); return true end
     cpp.db_load_counters = function(_, cb) cb(true, {}, 0); return true end
     cpp.db_load_behaviors = function(_, cb) cb(true, {}, 0); return true end
+    cpp.db_load_quests = function(_, cb) cb(true, {}, 0); return true end
     cpp.db_load_arsenal = function(uid, cb)
         cb(true, mem_db.arsenals[uid] or {}, 0)
         return true

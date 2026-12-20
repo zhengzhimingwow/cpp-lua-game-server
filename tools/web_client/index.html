@@ -305,6 +305,34 @@
         </div>
       </div>
 
+      <!-- 面板：每日任务、每周任务与成长成就 -->
+      <div id="panel-quest" class="drawer-panel hidden">
+        <div id="quest-tabs" class="rank-tabs" role="tablist" aria-label="任务分类切换">
+          <button type="button" class="rank-tab active" data-quest-tab="1">
+            ☀️ 每日任务<span id="quest-dot-1" class="inline-red-dot hidden">0</span>
+          </button>
+          <button type="button" class="rank-tab" data-quest-tab="2">
+            📅 每周任务<span id="quest-dot-2" class="inline-red-dot hidden">0</span>
+          </button>
+          <button type="button" class="rank-tab" data-quest-tab="3">
+            🏅 成长成就<span id="quest-dot-3" class="inline-red-dot hidden">0</span>
+          </button>
+        </div>
+
+        <div class="quest-toolbar">
+          <div class="quest-toolbar-left">
+            <span id="quest-summary" class="quest-summary">已完成 0 / 0</span>
+            <span id="quest-reset-tip" class="rank-deadline"></span>
+          </div>
+          <div class="quest-toolbar-right">
+            <button id="btn-quest-refresh" class="mini-action" type="button">🔄 刷新</button>
+            <button id="btn-quest-claim-all" class="btn-claim-gold mini-claim-all" type="button" disabled>🎁 一键领取</button>
+          </div>
+        </div>
+
+        <div id="quest-list" class="quest-list" aria-live="polite"></div>
+      </div>
+
       <!-- 面板：道场试招 -->
       <div id="panel-training" class="drawer-panel hidden">
         <div class="drawer-subbar">
@@ -363,6 +391,14 @@
           </span>
           <span id="revenge-dot" class="dock-badge red hidden">0</span>
           <span class="dock-label">战报</span>
+        </button>
+
+        <button id="nav-quest" class="dock-item auth-only hidden" data-drawer="quest" type="button">
+          <span class="dock-circle quest">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 3h-4.18A3 3 0 0 0 9.18 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-7 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm-1.4 13.4-3.3-3.3 1.4-1.4 1.9 1.9 4.7-4.7 1.4 1.4-6.1 6.1z"/></svg>
+          </span>
+          <span id="quest-dot" class="dock-badge red hidden">0</span>
+          <span class="dock-label">任务</span>
         </button>
 
         <button id="nav-rank" class="dock-item auth-only hidden" data-drawer="rank" type="button">

@@ -69,8 +69,14 @@ assert(picks() == "1014,1013,1003")
 
 -- 任意配置出错都不能提前切换其他表。
 local active = {}
-for _, name in ipairs({"SPECIES", "LEVEL_EXP", "WEAPONS", "SKILLS", "PVE_STAGES", "ITEMS", "REWARDS", "SHOW_ZERO", "COUNTERS", "ENUMS", "BEHAVIOR_TYPES", "BEHAVIOR_RULES"}) do
+for _, name in ipairs({"SPECIES", "LEVEL_EXP", "WEAPONS", "SKILLS", "PVE_STAGES", "ITEMS", "REWARDS", "SHOW_ZERO", "COUNTERS", "ENUMS", "BEHAVIOR_TYPES", "BEHAVIOR_RULES", "QUESTS", "QUEST_LIST"}) do
     active[name] = cfg[name]
+end
+local function find_row(rows, key, id)
+    for _, row in ipairs(rows) do
+        if row[key] == id then return row end
+    end
+    error("missing row " .. key .. "=" .. tostring(id))
 end
 local function reject(message, mutate)
     local raw = seed_rows()
@@ -90,9 +96,14 @@ reject("duplicate code", function(r) r.s_counter[2].code = "NONE" end)
 reject("expected ID", function(r) r.s_item[1].code, r.s_item[2].code = r.s_item[2].code, r.s_item[1].code end)
 reject("ItemID.GOLD expected ID", function(r) r.s_item[1].code = "COIN" end)
 reject("BehaviorType.PVE expected ID", function(r) r.s_behavior_type[1].code = "OTHER" end)
-reject("invalid enum", function(r) r.s_behavior_rule[7].filters = "item_id=GLOD" end)
-reject("unknown ItemReason", function(r) r.s_behavior_rule[7].filters = "reason=BAD" end)
-reject("invalid filter", function(r) r.s_behavior_rule[7].filters = "direction>SPEND" end)
+reject("invalid enum", function(r) find_row(r.s_behavior_rule, "rule_id", 301).filters = "item_id=GLOD" end)
+reject("unknown ItemReason", function(r) find_row(r.s_behavior_rule, "rule_id", 301).filters = "reason=BAD" end)
+reject("invalid filter", function(r) find_row(r.s_behavior_rule, "rule_id", 301).filters = "direction>SPEND" end)
+reject("unknown behavior rule", function(r) r.s_quest[1].rule_id = 9999 end)
+reject("category incompatible", function(r) r.s_quest[1].rule_id = 103 end)
+reject("unknown reward_id", function(r) r.s_quest[1].reward_id = 9999 end)
+reject("cannot change category", function(r) r.s_quest[1].category = 2; r.s_quest[1].rule_id = 102 end)
+reject("cannot remove published ID", function(r) table.remove(r.s_quest) end)
 reject("unknown behavior type", function(r) r.s_behavior_rule[1].type_id = 999 end)
 reject("invalid mode", function(r) r.s_behavior_rule[1].mode = "eval" end)
 reject("invalid filter", function(r) r.s_behavior_rule[1].filters = "stag_id=1" end)

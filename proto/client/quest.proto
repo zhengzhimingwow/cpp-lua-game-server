@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package game.client;
+
+import "client/brawl.proto";
+
+// ============================================================================
+// 每日任务、每周任务与成长成就协议（2501~2506）
+// 客户端不可传 UID、进度、期号或奖励，全部由服务端基于会话与配置决定。
+// ============================================================================
+
+enum QuestCategory {
+  QUEST_CATEGORY_UNSPECIFIED = 0;
+  QUEST_CATEGORY_DAILY = 1;       // 每日任务
+  QUEST_CATEGORY_WEEKLY = 2;      // 每周任务
+  QUEST_CATEGORY_ACHIEVEMENT = 3; // 成长成就（永久一次性）
+}
+
+message QuestEntry {
+  int32 quest_id = 1;
+  int32 category = 2;             // QuestCategory
+  int32 sort_order = 3;
+  string title = 4;
+  string desc_text = 5;
+  int64 progress = 6;             // 当前周期或历史进度
+  int64 target = 7;               // 领奖目标值
+  bool reached = 8;               // progress >= target
+  bool claimed = 9;               // 当前周期（或永久）是否已领取
+  int64 claimed_at = 10;          // 已领时间戳(秒)，未领为 0
+  int64 reset_at = 11;            // 周期任务下次重置时间戳(秒)，永久成就为 0
+  repeated ItemAmount rewards = 12;
+}
+
+// 2501 / 2502：拉取全部已启用任务与成就进度及红点统计
+message C2S_QuestList {}
+
+message S2C_QuestList {
+  repeated QuestEntry quests = 1;
+  int32 claimable_count = 2;      // 当前可领奖总数（红点）
+  int32 daily_claimable = 3;      // 每日可领数
+  int32 weekly_claimable = 4;     // 每周可领数
+  int32 achievement_claimable = 5;// 成就可领数
+  int64 server_time = 6;
+}
+
+// 2503 / 2504：领取单个已达标任务/成就奖励
+message C2S_ClaimQuest {
+  int32 quest_id = 1;
+}
+
+message S2C_ClaimQuest {
+  QuestEntry quest = 1;
+  repeated ItemAmount granted = 2;// 本次实际到账的物品列表
+  int32 claimable_count = 3;      // 领完后剩余可领总数
+}
+
+// 2505 / 2506：一键领取指定分类（或全部分类）所有已达标未领奖任务
+message C2S_ClaimAllQuests {
+  int32 category = 1;             // 0=全部分类 1=每日 2=每周 3=成就
+}
+
+message S2C_ClaimAllQuests {
+  repeated int32 claimed_quest_ids = 1;
+  repeated ItemAmount granted = 2;// 合并后的本次到账物品列表
+  repeated QuestEntry quests = 3; // 领取后的最新完整任务列表
+  int32 claimable_count = 4;
+  int32 daily_claimable = 5;
+  int32 weekly_claimable = 6;
+  int32 achievement_claimable = 7;
+  int64 server_time = 8;
+}

@@ -35,6 +35,7 @@ cpp.db_load_record = function(name, key, done)
 end
 local stored = {}
 cpp.db_load_behaviors = function(_, done) done(true, {}, 0); return true end
+cpp.db_load_quests = function(_, done) done(true, {}, 0); return true end
 cpp.db_load_counters = function(uid, done)
     done(true, stored[uid] or {}, 0)
     return true
