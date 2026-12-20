@@ -1342,4 +1342,4 @@ Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，新增�
 
 ### 清理前端「街头」文案与重制标题 Logo
 
-**2026-12-20 · H5 文案与美术。** 移除 [tools/web_client/](../tools/web_client/) 下全部「街头」文案（页面标题与品牌统一为《小象团团 · 大乐斗》，主按钮改为「开始冒险 / 闯关踢馆」，同步更新浮窗标题、提示语、错误文案与关主标签），并重制透明通道 [title.webp](../tools/web_client/tuantuan/title.webp) 标题图（`小象团团 · 大乐斗`）。Chrome 回归测试、实机截图与 ECS 公网直连核对全部通过。
+**2026-12-20 · H5 文案与美术。** 移除 [tools/web_client/](../tools/web_client/) 下全部「街头」文案（页面标题与品牌统一为《小象大乐斗》，主按钮改为「开始冒险 / 闯关踢馆」，同步更新浮窗标题、提示语、错误文案与关主标签），并重制透明通道 [title.webp](../tools/web_client/tuantuan/title.webp) 标题图（`小象大乐斗`）。Chrome 回归测试、实机截图与 ECS 公网直连核对全部通过。

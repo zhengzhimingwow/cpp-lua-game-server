@@ -1,5 +1,5 @@
 // ============================================================================
-// 《小象团团 · 大乐斗》全屏战斗主界面 + 覆盖式子界面浮窗控制器（王者/率土架构）
+// 《小象大乐斗》全屏战斗主界面 + 覆盖式子界面浮窗控制器（王者/率土架构）
 // ============================================================================
 
 import { gameEndpoint, escapeHtml } from "./web.js";
@@ -108,7 +108,7 @@ const sock = new GameSocket({
       state.stagePrice = null;
       enterLoggedInMode();
       renderLobby();
-      toast(payload.is_new_user ? "🎉 创角成功！欢迎来到团团大乐斗！" : "👋 欢迎回来，乐斗霸主！");
+      toast(payload.is_new_user ? "🎉 创角成功！欢迎来到小象大乐斗！" : "👋 欢迎回来，乐斗霸主！");
       openUpgradeModalIfNeeded();
       sock.send("C2S_BattleRecordList", {});
       sock.send("C2S_ItemList", {});
