@@ -1,5 +1,5 @@
 // ============================================================================
-// 《小象团团 · 街头乐斗》客户端静态配置表（与 sql/cfg_seed.sql / brawl_cfg.lua 同步）
+// 《小象团团 · 大乐斗》客户端静态配置表（与 sql/cfg_seed.sql / brawl_cfg.lua 同步）
 // 额外补充演出动作模板 anim（heavy / fast / throw），立体道具动作见 tuantuan/prop_motion.js
 // ============================================================================
 
@@ -77,7 +77,7 @@ export const PVE_STAGES = [
   { id: 7, name: "睡衣摸鱼总监", species_id: 7, level: 12, hp: 330, win_exp: 55, first_exp: 105, tag: "躺平反击王" },
   { id: 8, name: "菜场砍价战神", species_id: 7, level: 15, hp: 385, win_exp: 62, first_exp: 120, tag: "高速暴击连打" },
   { id: 9, name: "城中村包租婆", species_id: 7, level: 18, hp: 460, win_exp: 70, first_exp: 140, tag: "钢叉泰山压顶" },
-  { id: 10, name: "整条街老大·金链团团", species_id: 7, level: 20, hp: 540, win_exp: 80, first_exp: 180, tag: "终极街头霸主" },
+  { id: 10, name: "整条街老大·金链团团", species_id: 7, level: 20, hp: 540, win_exp: 80, first_exp: 180, tag: "终极霸主" },
 ];
 
 export function describeItem(id) {

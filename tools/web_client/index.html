@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <link rel="icon" href="./tuantuan/portrait.png" />
-  <title>小象团团 · 街头乐斗</title>
+  <title>小象团团 · 大乐斗</title>
   <link rel="stylesheet" href="./style.css" />
   <link rel="stylesheet" href="./lobby.css" />
   <link rel="stylesheet" href="./tuantuan/stage.css" />
@@ -18,7 +18,7 @@
         <!-- 待机态：品牌 Logo / 关卡预告 + 双 3D 团团点击互动 -->
         <div id="arena-standby" class="arena-standby">
           <div class="standby-banner">
-            <img id="standby-logo" class="standby-logo" src="./tuantuan/title.webp" alt="小象团团 · 街头乐斗" />
+            <img id="standby-logo" class="standby-logo" src="./tuantuan/title.webp" alt="小象团团 · 大乐斗" />
             <div id="standby-status" class="standby-status hidden">
               <span class="standby-chip">当前目标</span>
               <strong id="standby-target-title">第 1 关 · 早点摊蹭饭王</strong>
@@ -209,7 +209,7 @@
         </form>
       </div>
 
-      <!-- 面板：街头踢馆 (PVE) -->
+      <!-- 面板：闯关踢馆 (PVE) -->
       <div id="panel-pve" class="drawer-panel hidden">
         <div id="stage-list" class="card-grid"></div>
       </div>
@@ -280,7 +280,7 @@
         </div>
       </div>
 
-        <!-- 面板：街头十霸图鉴（游客预览） -->
+        <!-- 面板：十霸图鉴（游客预览） -->
         <div id="panel-guide" class="drawer-panel hidden">
           <div id="guide-list" class="card-grid"></div>
         </div>
@@ -343,11 +343,11 @@
         <button id="btn-adventure" class="king-plate gold hero-plate-cta guest-only" data-drawer="login" type="button">
           <span class="plate-inner">
             <span class="plate-ico">⚔</span>
-            <span class="plate-copy"><strong>街头冒险</strong><small>登录进服</small></span>
+            <span class="plate-copy"><strong>开始冒险</strong><small>登录进服</small></span>
           </span>
         </button>
 
-        <!-- 登录后主入口：异步乐斗 + 街头踢馆（大金块） -->
+        <!-- 登录后主入口：异步乐斗 + 闯关踢馆（大金块） -->
         <button id="nav-pvp" class="king-plate cyan auth-only hidden" data-drawer="pvp" type="button">
           <span class="plate-inner">
             <span class="plate-ico">⚔</span>
@@ -357,7 +357,7 @@
         <button id="nav-pve" class="king-plate gold hero-plate-cta auth-only hidden" data-drawer="pve" type="button">
           <span class="plate-inner">
             <span class="plate-ico">🥊</span>
-            <span class="plate-copy"><strong>街头踢馆</strong><small id="pve-cta-sub">第1关 · 早点摊</small></span>
+            <span class="plate-copy"><strong>闯关踢馆</strong><small id="pve-cta-sub">第1关 · 早点摊</small></span>
           </span>
         </button>
       </div>

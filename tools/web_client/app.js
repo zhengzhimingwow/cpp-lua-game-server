@@ -1,5 +1,5 @@
 // ============================================================================
-// 《小象团团 · 街头乐斗》全屏战斗主界面 + 覆盖式子界面浮窗控制器（王者/率土架构）
+// 《小象团团 · 大乐斗》全屏战斗主界面 + 覆盖式子界面浮窗控制器（王者/率土架构）
 // ============================================================================
 
 import { gameEndpoint, escapeHtml } from "./web.js";
@@ -20,8 +20,8 @@ const SOUND_ON_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"
 const SOUND_OFF_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3zm13.5 3 3.5-3.5-1.4-1.4L15 10.6l-3.6-3.5L10 8.5 13.6 12 10 15.5l1.4 1.4 3.6-3.5 3.6 3.5 1.4-1.4L16.5 12z"/></svg>';
 
 const DRAWERS = {
-  login: { emblem: "🔑", title: "街头冒险 · 登录进服", meta: () => "首次登录自动创角" },
-  pve: { emblem: "🥊", title: "街头踢馆 · 十霸关卡", meta: () => `已通 ${state.profile?.pve_max_cleared || 0}/${PVE_STAGES.length} 关` },
+  login: { emblem: "🔑", title: "开始冒险 · 登录进服", meta: () => "首次登录自动创角" },
+  pve: { emblem: "🥊", title: "闯关踢馆 · 十霸关卡", meta: () => `已通 ${state.profile?.pve_max_cleared || 0}/${PVE_STAGES.length} 关` },
   pvp: { emblem: "⚔️", title: "异步乐斗 · 天台切磋", meta: () => "离线镜像 · 每日限挑 3 次" },
   bag: { emblem: "🎒", title: "我的背包与属性", meta: () => `物品 ${state.items.length} 种` },
   arsenal: {
@@ -34,8 +34,8 @@ const DRAWERS = {
     },
   },
   records: { emblem: "📜", title: "战报与复仇", meta: () => `最近 ${state.records.length} 场` },
-  training: { emblem: "🎯", title: "道场试招 · 道具演武", meta: () => "15 件搞笑街头武器" },
-  guide: { emblem: "📖", title: "街头十霸图鉴", meta: () => "登录后逐关挑战" },
+  training: { emblem: "🎯", title: "道场试招 · 道具演武", meta: () => "15 件搞笑趣味道具" },
+  guide: { emblem: "📖", title: "十霸图鉴", meta: () => "登录后逐关挑战" },
 };
 
 const ALL_DRAWERS = Object.keys(DRAWERS);
@@ -108,7 +108,7 @@ const sock = new GameSocket({
       state.stagePrice = null;
       enterLoggedInMode();
       renderLobby();
-      toast(payload.is_new_user ? "🎉 创角成功！欢迎来到街头乐斗！" : "👋 欢迎回来，街头霸主！");
+      toast(payload.is_new_user ? "🎉 创角成功！欢迎来到团团大乐斗！" : "👋 欢迎回来，乐斗霸主！");
       openUpgradeModalIfNeeded();
       sock.send("C2S_BattleRecordList", {});
       sock.send("C2S_ItemList", {});
@@ -409,7 +409,7 @@ function renderPvpTargets() {
         <div class="stage-info">
           <div class="stage-badges">
             <span class="stage-lv">Lv.${t.level}</span>
-            ${t.is_bot ? '<span class="badge-bot">街头路人</span>' : '<span class="badge-real">真人镜像</span>'}
+            ${t.is_bot ? '<span class="badge-bot">路人陪练</span>' : '<span class="badge-real">真人镜像</span>'}
           </div>
           <div class="stage-name">${escapeHtml(t.name)}</div>
           <div class="stage-metrics">
@@ -442,7 +442,7 @@ function renderPvpTargets() {
 function renderRecords() {
   const box = $("record-list");
   if (!state.records.length) {
-    box.innerHTML = '<div class="empty-tip">还没有战报记录，快去“街头踢馆”或“异步乐斗”打一场吧！</div>';
+    box.innerHTML = '<div class="empty-tip">还没有战报记录，快去“闯关踢馆”或“异步乐斗”打一场吧！</div>';
     return;
   }
   box.innerHTML = state.records.map((r, idx) => {
@@ -537,7 +537,7 @@ function renderArsenal(p) {
 
   const box = $("arsenal-list");
   if (!items.length) {
-    box.innerHTML = '<div class="empty-tip">升级触发三选一，收集你的搞笑街头神装！</div>';
+    box.innerHTML = '<div class="empty-tip">升级触发三选一，收集你的搞笑神装！</div>';
     return;
   }
   box.innerHTML = items.map((id) => {
@@ -737,7 +737,7 @@ async function handleBattleResult(payload, isPvp = false) {
 
   const isRevenge = payload.replay.battle_type === 3;
   $("result-title").textContent = won
-    ? (isRevenge ? "🔥 复仇大捷！" : "🏆 街头大捷！")
+    ? (isRevenge ? "🔥 复仇大捷！" : "🏆 乐斗大捷！")
     : "😵 惨遭暴打！";
   $("result-title").className = won ? "win" : "lose";
   $("result-detail").innerHTML = `
