@@ -112,10 +112,15 @@ function M.flush(user_id)
     return autosave.flush_owner(G.State.players[user_id])
 end
 
-function M.logout(conn_id, reason)
+function M.logout(conn_id, reason, keep_session)
     local sess = G.State.sessions[conn_id]
     if not sess then return end
+    local was_closing = sess.closing
     async.cancel_session(sess)
+    if keep_session and not was_closing then
+        sess.closing = nil
+    end
+    sess.account = nil
     local p = G.State.players[sess.user_id]
     if not p or p.conn_id ~= conn_id then return end
     p.conn_id, sess.user_id = nil, nil

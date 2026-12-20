@@ -62,7 +62,7 @@ def main():
             with child([binary, "gamesvr", str(port1), str(ROOT / "scripts")], cwd=work, env=base_env) as srv1:
                 wait_server_ready(port1, srv1, work)
                 with websocket(srv1, (HOST, port1)) as conn:
-                    login = request(conn, protoc, 2001, "DevLogin", 'server_id: 1 account: "quest_hero" name: "任务小象"')
+                    login = request(conn, protoc, 2001, "Register", 'server_id: 1 account: "quest_hero" password: "pass123456" name: "任务小象"')
                     uid = number(login, "user_id")
 
                     # 1) 登录后每日打卡(1001)立即可领
@@ -113,7 +113,7 @@ def main():
             with child([binary, "gamesvr", str(port2), str(ROOT / "scripts")], cwd=work, env=base_env) as srv2:
                 wait_server_ready(port2, srv2, work)
                 with websocket(srv2, (HOST, port2)) as conn2:
-                    request(conn2, protoc, 2001, "DevLogin", 'server_id: 1 account: "quest_hero" name: "任务小象"')
+                    request(conn2, protoc, 2003, "Login", 'server_id: 1 account: "quest_hero" password: "pass123456"')
                     qlist3 = request(conn2, protoc, 2501, "QuestList", "")
                     assert "claimable_count:" not in qlist3 or number(qlist3, "claimable_count") == 0, qlist3
                     err_ach = request_error(conn2, protoc, 2503, "ClaimQuest", "quest_id: 3001")

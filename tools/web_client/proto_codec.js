@@ -9,8 +9,15 @@ export const MSG_ID = {
   S2C_Echo: 1102,
   C2S_Ping: 1103,
   S2C_Pong: 1104,
-  C2S_DevLogin: 2001,
-  S2C_DevLogin: 2002,
+  C2S_Register: 2001,
+  S2C_Register: 2002,
+  C2S_Login: 2003,
+  S2C_Login: 2004,
+  C2S_TokenLogin: 2005,
+  S2C_TokenLogin: 2006,
+  C2S_Logout: 2007,
+  S2C_Logout: 2008,
+  S2C_Kicked: 2009,
   C2S_FighterInfo: 2101,
   S2C_FighterInfo: 2102,
   C2S_PveChallenge: 2103,
@@ -63,6 +70,13 @@ export const ERROR_CODE = {
   102: "角色忙碌中，请稍后重试",
   103: "角色名不能为空且不超过64字",
   105: "服务端未启用 MySQL，无法登录。请设置 GAME_DB_PASSWORD 后重启服务端。",
+  106: "该账号已被注册，请直接登录或更换账号名",
+  107: "账号不存在或密码错误",
+  108: "账号须为 3~32 位字母、数字或下划线",
+  109: "密码长度须为 6~64 位",
+  110: "会话令牌已失效或过期，请重新输入密码登录",
+  111: "该账号已被封禁",
+  112: "登录失败次数过多，请 30 秒后再试",
   200: "体力不足！休息一会儿再打吧",
   201: "该关主尚未解锁",
   202: "当前没有待选择的升级盲盒",
@@ -298,14 +312,53 @@ const SCHEMAS = {
     6: ["items", "ItemAmount", true],
     7: ["items_capped", "bool"],
   },
-  C2S_DevLogin: {
+  C2S_Register: {
     1: ["server_id", "int32"],
     2: ["account", "string"],
-    3: ["name", "string"],
+    3: ["password", "string"],
+    4: ["name", "string"],
   },
-  S2C_DevLogin: {
+  S2C_Register: {
     1: ["is_new_user", "bool"],
     2: ["profile", "FighterProfile"],
+    3: ["session_token", "string"],
+    4: ["token_expire_at", "int64"],
+    5: ["account", "string"],
+  },
+  C2S_Login: {
+    1: ["server_id", "int32"],
+    2: ["account", "string"],
+    3: ["password", "string"],
+    4: ["name", "string"],
+  },
+  S2C_Login: {
+    1: ["is_new_user", "bool"],
+    2: ["profile", "FighterProfile"],
+    3: ["session_token", "string"],
+    4: ["token_expire_at", "int64"],
+    5: ["account", "string"],
+  },
+  C2S_TokenLogin: {
+    1: ["server_id", "int32"],
+    2: ["account", "string"],
+    3: ["session_token", "string"],
+  },
+  S2C_TokenLogin: {
+    1: ["is_new_user", "bool"],
+    2: ["profile", "FighterProfile"],
+    3: ["session_token", "string"],
+    4: ["token_expire_at", "int64"],
+    5: ["account", "string"],
+  },
+  C2S_Logout: {
+    1: ["revoke_token", "bool"],
+  },
+  S2C_Logout: {
+    1: ["server_time", "int64"],
+  },
+  S2C_Kicked: {
+    1: ["reason", "int32"],
+    2: ["message", "string"],
   },
   C2S_FighterInfo: {},
   S2C_FighterInfo: {
@@ -642,6 +695,7 @@ export function decodeMessage(typeName, buf) {
 export class GameSocket {
   constructor({ onMessage, onError, onStatus }) {
     this.ws = null;
+    this.url = "";
     this.onMessage = onMessage;
     this.onError = onError;
     this.onStatus = onStatus;
@@ -651,6 +705,7 @@ export class GameSocket {
 
   connect(url) {
     this.close();
+    this.url = url;
     this.onStatus("connecting", `正在连接 ${url} ...`);
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(url);

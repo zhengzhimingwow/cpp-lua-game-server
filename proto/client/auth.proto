@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package game.client;
+
+import "client/brawl.proto";
+
+// ============================================================================
+// 正式账号鉴权、Token 自动重连、顶号互踢与安全退出协议（2001~2009）
+// ============================================================================
+
+enum KickReason {
+  KICK_UNSPECIFIED = 0;
+  KICK_DUPLICATE_LOGIN = 1; // 同账号在其他设备登录，旧连接被安全顶下线
+  KICK_BANNED = 2;          // 账号已被封禁
+  KICK_SERVER_SHUTDOWN = 3; // 服务端维护停服
+}
+
+// 2001 / 2002：账号密码注册并登录（若本区已有历史角色则自动绑定，否则自动创角）
+message C2S_Register {
+  int32 server_id = 1;
+  string account = 2;       // 3~32 位字母、数字或下划线
+  string password = 3;      // 6~64 位密码
+  string name = 4;          // 首次创角昵称（1~64 UTF-8 字符）
+}
+
+message S2C_Register {
+  bool is_new_user = 1;
+  FighterProfile profile = 2;
+  string session_token = 3; // 64 位 Hex 随机刷新令牌，仅客户端本地保存用于免密重连
+  int64 token_expire_at = 4;// Unix 秒级过期时间戳
+  string account = 5;
+}
+
+// 2003 / 2004：账号密码登录（若同账号已在其他连接在线，鉴权通过后自动存盘并顶下旧连接）
+message C2S_Login {
+  int32 server_id = 1;
+  string account = 2;
+  string password = 3;
+  string name = 4;          // 仅当该账号首次进入此区服创角时使用
+}
+
+message S2C_Login {
+  bool is_new_user = 1;
+  FighterProfile profile = 2;
+  string session_token = 3; // 每次登录均轮换签发新令牌，旧令牌立即失效
+  int64 token_expire_at = 4;
+  string account = 5;
+}
+
+// 2005 / 2006：使用本地保存的会话令牌免密自动登录（成功时轮换新令牌）
+message C2S_TokenLogin {
+  int32 server_id = 1;
+  string account = 2;
+  string session_token = 3;
+}
+
+message S2C_TokenLogin {
+  bool is_new_user = 1;
+  FighterProfile profile = 2;
+  string session_token = 3;
+  int64 token_expire_at = 4;
+  string account = 5;
+}
+
+// 2007 / 2008：安全退出当前角色（存盘解绑会话但不断开 WebSocket，便于立刻切换账号）
+message C2S_Logout {
+  bool revoke_token = 1;    // true=同时作废服务端会话令牌，防止浏览器自动重登
+}
+
+message S2C_Logout {
+  int64 server_time = 1;
+}
+
+// 2009：服务端主动推送的强制下线通知（紧接关闭旧连接）
+message S2C_Kicked {
+  KickReason reason = 1;
+  string message = 2;
+}

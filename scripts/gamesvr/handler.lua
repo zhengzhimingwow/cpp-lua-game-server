@@ -2,6 +2,7 @@
 -- GameSvr 业务消息处理器（纯逻辑模块，无本地状态，可随时不停机 G.reload 热更）
 -- ============================================================================
 
+local auth = require("gamesvr.auth")
 local brawl = require("gamesvr.brawl")
 local pvp = require("gamesvr.pvp")
 local rank = require("gamesvr.rank")
@@ -39,8 +40,20 @@ function M.C2S_Ping(_, req)
     return "S2C_Pong", { nonce = req.nonce, server_time_ms = cpp.now_ms() }
 end
 
-function M.C2S_DevLogin(sess, req, conn_id)
-    return brawl.dev_login(sess, req, conn_id)
+function M.C2S_Register(sess, req, conn_id)
+    return auth.register(sess, req, conn_id)
+end
+
+function M.C2S_Login(sess, req, conn_id)
+    return auth.login(sess, req, conn_id)
+end
+
+function M.C2S_TokenLogin(sess, req, conn_id)
+    return auth.token_login(sess, req, conn_id)
+end
+
+function M.C2S_Logout(sess, req, conn_id)
+    return auth.logout(sess, req, conn_id)
 end
 
 function M.C2S_FighterInfo(sess)

@@ -190,19 +190,6 @@ message BattleReward {
 
 // ==================== 顶层请求 / 响应 ====================
 
-// 开发期免鉴权快速登录/创角（账号不存在则自动创角）
-message C2S_DevLogin {
-  int32 server_id = 1;
-  string account = 2;
-  string name = 3;                // 新账号首次创角时使用
-  reserved 4;
-}
-
-message S2C_DevLogin {
-  bool is_new_user = 1;
-  FighterProfile profile = 2;
-}
-
 // 拉取最新角色信息（含实时体力懒计算结果）
 message C2S_FighterInfo {}
 

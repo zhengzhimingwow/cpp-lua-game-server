@@ -112,6 +112,14 @@ private:
     static int L_DbLoadCounters(lua_State* L);
     static int L_DbLoadBehaviors(lua_State* L);
     static int L_DbLoadQuests(lua_State* L);
+    static int L_AuthHashPassword(lua_State* L);
+    static int L_AuthVerifyPassword(lua_State* L);
+    static int L_AuthNewToken(lua_State* L);
+    static int L_AuthHashToken(lua_State* L);
+    static int L_AuthConstEq(lua_State* L);
+    static int L_DbAuthLoad(lua_State* L);
+    static int L_DbAuthCreate(lua_State* L);
+    static int L_DbAuthUpdateToken(lua_State* L);
     template<class Row>
     static int LoadProgressRows(lua_State* L, game::db::SqlTemplate query, const char* label);
     static int L_DbInsertArsenal(lua_State* L);

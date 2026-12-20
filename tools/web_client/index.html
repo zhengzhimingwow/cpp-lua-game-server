@@ -163,6 +163,10 @@
           <svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.48 4.48 0 0 0 2.5-4zm0-8.5v2.06A7 7 0 0 1 19 12a7 7 0 0 1-2.5 5.44v2.06A9 9 0 0 0 21 12a9 9 0 0 0-4.5-8.5z"/></svg>
           <span class="mute-label">音效</span>
         </button>
+        <button id="btn-logout" class="icon-pill logout-pill auth-only hidden" type="button" title="退出当前账号 / 切换账号" aria-label="退出登录">
+          <svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M10 17v-2h4v-6h-4V7l-5 5 5 5zm9-14H11a2 2 0 0 0-2 2v3h2V5h8v14h-8v-3H9v3a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2z"/></svg>
+          <span class="mute-label">切号</span>
+        </button>
       </div>
     </div>
 
@@ -180,33 +184,45 @@
           </div>
         </div>
 
-      <!-- 面板：登录进服 -->
+      <!-- 面板：账号登录与注册 -->
       <div id="panel-login" class="drawer-panel hidden">
-        <form id="login-form" class="login-inline">
-          <div class="login-hero-badge">
-            <img src="./tuantuan/portrait.png" alt="小象团团" />
-            <div>
-              <strong>小象团团 · 均衡型斗士</strong>
-              <span>首次登录自动创角 · 已有账号读取原档</span>
+        <div class="drawer-scroll">
+          <form id="login-form" class="login-inline">
+            <div class="auth-tabs" role="tablist" aria-label="账号模式切换">
+              <button id="auth-tab-login" class="rank-tab active" type="button" data-auth-mode="login">🔑 密码登录</button>
+              <button id="auth-tab-register" class="rank-tab" type="button" data-auth-mode="register">✨ 注册新号</button>
             </div>
-          </div>
-          <div class="form-grid">
-            <div class="field">
-              <label for="input-account">试玩账号</label>
-              <input id="input-account" value="player_001" maxlength="64" required autocomplete="username" />
+            <div class="login-hero-badge">
+              <img src="./tuantuan/portrait.png" alt="小象团团" />
+              <div>
+                <strong>小象团团 · 正式账号通行证</strong>
+                <span id="auth-hero-sub">支持密码鉴权、刷新免密重连与异地顶号保护</span>
+              </div>
             </div>
-            <div class="field">
-              <label for="input-name">角色昵称</label>
-              <input id="input-name" value="团团" maxlength="64" />
+            <div class="form-grid">
+              <div class="field">
+                <label for="input-account">游戏账号</label>
+                <input id="input-account" value="player_001" maxlength="32" placeholder="3~32位字母/数字/下划线" required autocomplete="username" />
+              </div>
+              <div class="field">
+                <label for="input-password">登录密码</label>
+                <input id="input-password" type="password" maxlength="64" placeholder="6~64位密码" required autocomplete="current-password" />
+              </div>
+              <div id="field-name" class="field field-wide hidden">
+                <label for="input-name">角色昵称（首次创角展示）</label>
+                <input id="input-name" value="团团" maxlength="64" placeholder="1~64 字，留空默认使用账号名" />
+              </div>
             </div>
-            <div class="field field-wide">
-              <label for="input-ws">游戏服 WebSocket 地址</label>
-              <input id="input-ws" type="url" required />
-            </div>
-          </div>
-          <button id="btn-login" class="arcade-btn gold login-submit" type="submit">⚔ 登录并踏上天台</button>
-          <p class="login-hint">请使用独立试玩账号，勿填写真实密码。背景战斗进行中也可随时登录，不打断当前对战。</p>
-        </form>
+            <details class="ws-advanced">
+              <summary>高级：服务器连接地址</summary>
+              <div class="field field-wide">
+                <input id="input-ws" type="url" required aria-label="游戏服 WebSocket 地址" />
+              </div>
+            </details>
+            <button id="btn-login" class="arcade-btn gold login-submit" type="submit">⚔ 登录并踏上天台</button>
+            <p id="auth-hint" class="login-hint">登录成功后将自动保存安全会话令牌，刷新页面即可免密重连。已有老角色可在「注册新号」中用原账号认领。</p>
+          </form>
+        </div>
       </div>
 
       <!-- 面板：闯关踢馆 (PVE) -->

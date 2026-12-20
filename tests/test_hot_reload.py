@@ -141,7 +141,7 @@ end
                     "gamesvr.brawl\n#" + "x" * 16384):
         reload_list(invalid, stable, ok=False)
     # 新增未声明的顶层依赖或删除现有调用接口都要拒绝。
-    for broken in ('require("gamesvr.pvp")', "M.dev_login = nil"):
+    for broken in ('require("gamesvr.pvp")', "M.fighter_info = nil"):
         stage(scripts, "brawl", "b4", broken)
         reload_list(batch, stable, ok=False)
     # 成功发布时移除订阅，再用全量热更恢复。

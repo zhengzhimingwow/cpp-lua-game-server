@@ -18,6 +18,13 @@ enum ErrorCode {
   ERROR_INVALID_NAME = 103;        // 角色名长度或字符不合法。
   reserved 104;
   ERROR_DB_DISABLED = 105;         // 开发服未启用数据库，无法登录角色。
+  ERROR_ACCOUNT_EXISTS = 106;      // 账号已存在，请直接登录或更换账号名。
+  ERROR_INVALID_CREDENTIALS = 107; // 账号不存在或密码错误。
+  ERROR_INVALID_ACCOUNT = 108;     // 账号格式不合法（须为 3~32 位字母、数字或下划线）。
+  ERROR_INVALID_PASSWORD = 109;    // 密码长度不合法（须为 6~64 位）。
+  ERROR_TOKEN_EXPIRED = 110;       // 会话令牌无效或已过期，请重新登录。
+  ERROR_ACCOUNT_BANNED = 111;      // 该账号已被封禁。
+  ERROR_AUTH_RATE_LIMITED = 112;   // 登录失败次数过多，请稍后再试。
 
   // 200~299：都市搞笑动物大乱斗 M1 核心玩法
   ERROR_STAMINA_NOT_ENOUGH = 200;  // 体力不足。

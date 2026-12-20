@@ -20,7 +20,7 @@ const SOUND_ON_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"
 const SOUND_OFF_SVG = '<svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 9v6h4l5 4V5L7 9H3zm13.5 3 3.5-3.5-1.4-1.4L15 10.6l-3.6-3.5L10 8.5 13.6 12 10 15.5l1.4 1.4 3.6-3.5 3.6 3.5 1.4-1.4L16.5 12z"/></svg>';
 
 const DRAWERS = {
-  login: { emblem: "🔑", title: "开始冒险 · 登录进服", meta: () => "首次登录自动创角" },
+  login: { emblem: "🔑", title: "账号通行证 · 登录与注册", meta: () => (state.authMode === "register" ? "注册新号 / 认领旧档" : "支持刷新免密重连") },
   pve: { emblem: "🥊", title: "闯关踢馆 · 十霸关卡", meta: () => `已通 ${state.profile?.pve_max_cleared || 0}/${PVE_STAGES.length} 关` },
   pvp: { emblem: "⚔️", title: "异步乐斗 · 天台切磋", meta: () => "离线镜像 · 每日限挑 3 次" },
   bag: { emblem: "🎒", title: "我的背包与属性", meta: () => `物品 ${state.items.length} 种` },
@@ -49,10 +49,15 @@ const DRAWERS = {
 };
 
 const ALL_DRAWERS = Object.keys(DRAWERS);
+const AUTH_STORAGE_KEY = "tuantuan_auth_v1";
 
 const state = {
   profile: null,
+  account: "",
+  authMode: "login", // "login" | "register"
   loginPending: false,
+  logoutPending: false,
+  wasKicked: false,
   battlePending: false,
   upgradePending: false,
   battleKind: null, // "practice" | "replay" | "live" | null
@@ -109,6 +114,45 @@ function toast(msg, tone = "info") {
   el._tid = setTimeout(() => el.classList.remove("show"), 2600);
 }
 
+function loadSavedAuth() {
+  try {
+    const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!data || typeof data.account !== "string" || typeof data.session_token !== "string") return null;
+    if (data.session_token.length !== 64) return null;
+    if (Number(data.token_expire_at || 0) <= nowSec + 10) {
+      window.localStorage.removeItem(AUTH_STORAGE_KEY);
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function saveAuth(data) {
+  try {
+    window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({
+      server_id: Number(data.server_id || 1),
+      account: String(data.account || ""),
+      session_token: String(data.session_token || ""),
+      token_expire_at: Number(data.token_expire_at || 0),
+      origin: window.location.origin,
+      ws_url: typeof data.ws_url === "string" ? data.ws_url : "",
+    }));
+  } catch {
+    // 无痕模式或禁用存储时忽略本地持久化
+  }
+}
+
+function clearSavedAuth() {
+  try {
+    window.localStorage.removeItem(AUTH_STORAGE_KEY);
+  } catch {}
+}
+
 const sock = new GameSocket({
   onStatus(status, text) {
     if (status !== "connected") clearTimeout(state.stageTimer);
@@ -117,9 +161,21 @@ const sock = new GameSocket({
     const shortLabel = status === "connected" ? "已连接" : status === "connecting" ? "连接中" : "未连接";
     $("conn-text").textContent = shortLabel;
     $("conn-pill").title = text || shortLabel;
+    if (status === "disconnected") {
+      const wasOnline = Boolean(state.profile);
+      const wasKicked = state.wasKicked;
+      state.wasKicked = false;
+      state.loginPending = false;
+      state.logoutPending = false;
+      if (wasOnline && !wasKicked) {
+        enterGuestMode();
+        toast("连接已断开，刷新页面或点击登录可快速重连", "error");
+      }
+    }
   },
   onError(err) {
     state.loginPending = false;
+    state.logoutPending = false;
     state.battlePending = false;
     state.upgradePending = false;
     state.rankListInFlight = false;
@@ -127,26 +183,32 @@ const sock = new GameSocket({
     state.questClaimPending = false;
     const msg = ERROR_CODE[err.code] || `错误码 ${err.code}`;
     toast(msg, "error");
+    if ((err.code === 110 || err.code === 111) && !state.profile) {
+      clearSavedAuth();
+      switchAuthMode("login");
+      openDrawer("login");
+    }
     if (state.profile && [220, 221, 222].includes(err.code)) refreshStageUses();
     if (err.code === 204 && state.profile) {
       openUpgradeModalIfNeeded();
     }
   },
   async onMessage(name, payload) {
-    if (name === "S2C_DevLogin") {
-      state.loginPending = false;
-      state.profile = payload.profile;
-      state.stageUses.clear();
-      state.stagePrice = null;
-      enterLoggedInMode();
-      renderLobby();
-      toast(payload.is_new_user ? "🎉 创角成功！欢迎来到小象大乐斗！" : "👋 欢迎回来，乐斗霸主！");
-      openUpgradeModalIfNeeded();
-      sock.send("C2S_BattleRecordList", {});
-      sock.send("C2S_ItemList", {});
-      sock.send("C2S_RankPeriods", {});
-      sock.send("C2S_QuestList", {});
-      refreshStageUses();
+    if (name === "S2C_Register" || name === "S2C_Login" || name === "S2C_TokenLogin") {
+      handleAuthSuccess(name, payload);
+    } else if (name === "S2C_Logout") {
+      clearSavedAuth();
+      enterGuestMode();
+      switchAuthMode("login");
+      openDrawer("login");
+      toast("👋 已安全退出登录，可随时切换其他账号");
+    } else if (name === "S2C_Kicked") {
+      state.wasKicked = true;
+      clearSavedAuth();
+      enterGuestMode();
+      switchAuthMode("login");
+      openDrawer("login");
+      toast(`⚠️ ${payload.message || "您的账号已在其他设备登录，当前连接已下线"}`, "error");
     } else if (name === "S2C_CounterList" && payload.counter_id === 1) {
       state.stageUses = new Map(payload.usages.map(u => [Number(u.scope_id), u]));
       state.stagePrice = payload.price;
@@ -282,6 +344,60 @@ const sock = new GameSocket({
   },
 });
 
+function handleAuthSuccess(name, payload) {
+  state.loginPending = false;
+  state.logoutPending = false;
+  state.wasKicked = false;
+  state.profile = payload.profile;
+  state.account = payload.account || $("input-account").value.trim();
+  $("input-password").value = "";
+
+  if (payload.session_token && payload.session_token.length === 64) {
+    saveAuth({
+      server_id: 1,
+      account: state.account,
+      session_token: payload.session_token,
+      token_expire_at: Number(payload.token_expire_at || 0),
+      ws_url: sock.url || $("input-ws").value.trim(),
+    });
+  }
+
+  state.stageUses.clear();
+  state.stagePrice = null;
+  state.items = [];
+  state.pvpTargets = [];
+  state.records = [];
+  state.pendingRevengeCount = 0;
+  state.rankPeriods = [];
+  state.rankUnclaimed = 0;
+  state.rankListData = null;
+  state.rankRewards = [];
+  state.quests = [];
+  state.questClaimable = 0;
+  state.questCounts = { 1: 0, 2: 0, 3: 0 };
+
+  enterLoggedInMode();
+  renderLobby();
+  if (name === "S2C_Register") {
+    toast(
+      payload.is_new_user
+        ? "🎉 注册并创角成功！欢迎来到小象大乐斗！"
+        : "🎉 账号注册成功，已自动绑定你的历史角色！",
+      "success"
+    );
+  } else if (name === "S2C_TokenLogin") {
+    toast("⚡ 已自动免密重连，欢迎回来！", "success");
+  } else {
+    toast("👋 登录成功，欢迎回到天台！", "success");
+  }
+  openUpgradeModalIfNeeded();
+  sock.send("C2S_BattleRecordList", {});
+  sock.send("C2S_ItemList", {});
+  sock.send("C2S_RankPeriods", {});
+  sock.send("C2S_QuestList", {});
+  refreshStageUses();
+}
+
 function enterLoggedInMode() {
   $("cabinet").dataset.loggedIn = "true";
   $("topbar-guest").classList.add("hidden");
@@ -296,20 +412,135 @@ function enterLoggedInMode() {
   }
 }
 
+function enterGuestMode() {
+  clearTimeout(state.stageTimer);
+  state.profile = null;
+  state.account = "";
+  state.loginPending = false;
+  state.logoutPending = false;
+  state.battlePending = false;
+  state.upgradePending = false;
+  state.stageUses.clear();
+  state.stagePrice = null;
+  state.items = [];
+  state.pvpTargets = [];
+  state.records = [];
+  state.pendingRevengeCount = 0;
+  state.rankPeriods = [];
+  state.rankUnclaimed = 0;
+  state.rankListData = null;
+  state.rankRewards = [];
+  state.rankListInFlight = false;
+  state.rankListDirty = false;
+  state.rankClaimPending = false;
+  state.quests = [];
+  state.questClaimable = 0;
+  state.questCounts = { 1: 0, 2: 0, 3: 0 };
+  state.questClaimPending = false;
+
+  if (state.battleKind === "live" || state.battleKind === "replay") {
+    stopCurrentDirector();
+    setArenaMode("standby");
+  }
+
+  $("upgrade-modal").classList.add("hidden");
+  $("btn-open-upgrade").classList.add("hidden");
+  $("top-gold").textContent = "0";
+  renderRevengeBadge();
+  renderRankBadges();
+  renderQuestBadges();
+
+  $("cabinet").dataset.loggedIn = "false";
+  $("topbar-guest").classList.remove("hidden");
+  $("topbar-hero").classList.add("hidden");
+  $("topbar-resources").classList.add("hidden");
+  $("standby-logo").classList.remove("hidden");
+  $("standby-status").classList.add("hidden");
+  document.querySelectorAll(".guest-only").forEach(el => el.classList.remove("hidden"));
+  document.querySelectorAll(".auth-only").forEach(el => el.classList.add("hidden"));
+  if (state.activeDrawer !== "none" && state.activeDrawer !== "login" &&
+      state.activeDrawer !== "training" && state.activeDrawer !== "guide") {
+    closeDrawer();
+  }
+}
+
+function switchAuthMode(mode) {
+  state.authMode = mode === "register" ? "register" : "login";
+  const isReg = state.authMode === "register";
+  $("auth-tab-login").classList.toggle("active", !isReg);
+  $("auth-tab-register").classList.toggle("active", isReg);
+  $("field-name").classList.toggle("hidden", !isReg);
+  $("input-password").autocomplete = isReg ? "new-password" : "current-password";
+  $("btn-login").textContent = isReg ? "✨ 注册并踏上天台" : "⚔ 登录并踏上天台";
+  $("auth-hint").textContent = isReg
+    ? "账号须为 3~32 位字母、数字或下划线，密码 6~64 位。若本区已有同名老角色将自动认领，进度零丢失。"
+    : "登录成功后将自动保存安全会话令牌，刷新页面即可免密重连。已有老角色可在「注册新号」中用原账号认领。";
+  refreshDrawerMeta();
+}
+
+async function ensureConnected(wsUrl) {
+  if (sock.ws && sock.ws.readyState === WebSocket.OPEN && sock.url === wsUrl) {
+    return;
+  }
+  await sock.connect(wsUrl);
+}
+
 async function doLogin() {
   if (state.loginPending) return;
   const wsUrl = $("input-ws").value.trim();
   const account = $("input-account").value.trim();
+  const password = $("input-password").value;
   const name = $("input-name").value.trim() || account;
-  if (!account) return toast("请输入账号", "error");
+
+  if (!/^[A-Za-z0-9_]{3,32}$/.test(account)) {
+    return toast("账号须为 3~32 位字母、数字或下划线", "error");
+  }
+  if (password.length < 6 || password.length > 64) {
+    return toast("密码长度须为 6~64 位", "error");
+  }
 
   state.loginPending = true;
   try {
-    await sock.connect(wsUrl);
-    sock.send("C2S_DevLogin", { server_id: 1, account, name });
-  } catch (e) {
+    await ensureConnected(wsUrl);
+    if (state.authMode === "register") {
+      sock.send("C2S_Register", { server_id: 1, account, password, name });
+    } else {
+      sock.send("C2S_Login", { server_id: 1, account, password, name });
+    }
+  } catch {
     state.loginPending = false;
     toast("连接游戏服失败，请检查服务地址和网络", "error");
+  }
+}
+
+async function attemptTokenAutoLogin(saved) {
+  if (state.loginPending || state.profile) return;
+  const wsUrl = $("input-ws").value.trim();
+  state.loginPending = true;
+  try {
+    await ensureConnected(wsUrl);
+    sock.send("C2S_TokenLogin", {
+      server_id: saved.server_id || 1,
+      account: saved.account,
+      session_token: saved.session_token,
+    });
+  } catch {
+    state.loginPending = false;
+    toast("自动重连暂未连上游戏服，请点击登录", "error");
+  }
+}
+
+function doLogout() {
+  if (!state.profile || state.logoutPending) return;
+  state.logoutPending = true;
+  clearSavedAuth();
+  if (sock.ws?.readyState === WebSocket.OPEN) {
+    sock.send("C2S_Logout", { revoke_token: true });
+  } else {
+    enterGuestMode();
+    switchAuthMode("login");
+    openDrawer("login");
+    toast("👋 已退出当前账号");
   }
 }
 
@@ -1405,11 +1636,16 @@ window.addEventListener("DOMContentLoaded", () => {
   picker.onchange = () => syncTrainingPreview(Number(picker.value));
   syncTrainingPreview(1005);
 
-  // 登录表单
+  // 登录/注册表单与退出切号
+  document.querySelectorAll("[data-auth-mode]").forEach((btn) => {
+    btn.onclick = () => switchAuthMode(btn.dataset.authMode);
+  });
+  switchAuthMode("login");
   $("login-form").onsubmit = (event) => {
     event.preventDefault();
     doLogin();
   };
+  $("btn-logout").onclick = doLogout;
 
   // 四周悬浮入口 & 底部功能图标列 -> 统一打开覆盖式子界面（战斗不中断）
   document.querySelectorAll("button[data-drawer]").forEach((btn) => {
@@ -1523,4 +1759,14 @@ window.addEventListener("DOMContentLoaded", () => {
 
   state.staminaTimer = setInterval(updateStaminaDisplay, 1000);
   mountStandbyActors();
+
+  // 仅当本地存在未过期的会话令牌时，自动尝试免密重连（全新游客不主动建链）
+  const savedAuth = loadSavedAuth();
+  if (savedAuth) {
+    $("input-account").value = savedAuth.account;
+    if (savedAuth.origin === window.location.origin && /^wss?:\/\//.test(savedAuth.ws_url || "")) {
+      $("input-ws").value = savedAuth.ws_url;
+    }
+    attemptTokenAutoLogin(savedAuth);
+  }
 });

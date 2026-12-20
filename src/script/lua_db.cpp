@@ -2,6 +2,7 @@
 #include "script/lua_protobuf.h"
 
 #include "client/messages.pb.h"
+#include "core/crypto.h"
 #include "db/user_store.h"
 #include "idgen/id_allocator.h"
 
@@ -1850,6 +1851,212 @@ int LuaEngine::L_DbRankVerifyClaim(lua_State* L) {
             lua_pushinteger(state, v[6]); lua_setfield(state, -2, "gold_balance");
             lua_pushinteger(state, 0);
             engine->ProtectedCall(3, 0, "db_rank_verify_claim");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+// ============================================================================
+// 正式账号密码哈希、会话令牌与 d_account 异步读写
+// ============================================================================
+
+int LuaEngine::L_AuthHashPassword(lua_State* L) {
+    if (lua_gettop(L) != 1 || lua_type(L, 1) != LUA_TSTRING) return Reject(L, "invalid_argument");
+    std::string salt_hex, hash_hex;
+    if (!game::core::crypto::HashPassword(ReadString(L, 1), salt_hex, hash_hex)) {
+        return Reject(L, "crypto_error");
+    }
+    lua_pushlstring(L, salt_hex.data(), salt_hex.size());
+    lua_pushlstring(L, hash_hex.data(), hash_hex.size());
+    return 2;
+}
+
+int LuaEngine::L_AuthVerifyPassword(lua_State* L) {
+    if (lua_gettop(L) != 3 || lua_type(L, 1) != LUA_TSTRING ||
+        lua_type(L, 2) != LUA_TSTRING || lua_type(L, 3) != LUA_TSTRING) {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+    lua_pushboolean(L, game::core::crypto::VerifyPassword(ReadString(L, 1), ReadString(L, 2), ReadString(L, 3)));
+    return 1;
+}
+
+int LuaEngine::L_AuthNewToken(lua_State* L) {
+    std::string token_hex, token_hash_hex;
+    if (!game::core::crypto::GenerateSessionToken(token_hex, token_hash_hex)) {
+        return Reject(L, "crypto_error");
+    }
+    lua_pushlstring(L, token_hex.data(), token_hex.size());
+    lua_pushlstring(L, token_hash_hex.data(), token_hash_hex.size());
+    return 2;
+}
+
+int LuaEngine::L_AuthHashToken(lua_State* L) {
+    if (lua_gettop(L) != 1 || lua_type(L, 1) != LUA_TSTRING) return Reject(L, "invalid_argument");
+    const std::string digest = game::core::crypto::Sha256Hex(ReadString(L, 1));
+    if (digest.empty()) return Reject(L, "crypto_error");
+    lua_pushlstring(L, digest.data(), digest.size());
+    return 1;
+}
+
+int LuaEngine::L_AuthConstEq(lua_State* L) {
+    if (lua_gettop(L) != 2 || lua_type(L, 1) != LUA_TSTRING || lua_type(L, 2) != LUA_TSTRING) {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+    lua_pushboolean(L, game::core::crypto::ConstantTimeEquals(ReadString(L, 1), ReadString(L, 2)));
+    return 1;
+}
+
+int LuaEngine::L_DbAuthLoad(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || lua_type(L, 1) != LUA_TSTRING || !lua_isfunction(L, 2)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto account = ReadString(L, 1);
+    if (account.empty() || account.size() > 64) return Reject(L, "invalid_argument");
+    const int64_t shard = game::core::crypto::AccountShardKey(account);
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncQuery(shard,
+        "SELECT `account`, `password_salt`, `password_hash`, `token_hash`, "
+        "`token_expire_at`, `status`, `last_login_at`, `created_at` "
+        "FROM `d_account` WHERE `account` = ?",
+        {game::db::SqlParam(account)},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            if (!r.ok) {
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+                lua_pushinteger(state, r.error_code);
+                engine->ProtectedCall(3, 0, "db_auth_load");
+                return;
+            }
+            if (r.data.rows.empty()) {
+                lua_pushboolean(state, true);
+                lua_pushnil(state);
+                lua_pushinteger(state, 0);
+                engine->ProtectedCall(3, 0, "db_auth_load");
+                return;
+            }
+            const auto& cols = r.data.rows[0];
+            int64_t expire = 0, st = 0, last_login = 0, created = 0;
+            if (cols.size() != 8 || !ParseI64(cols[4], expire) || !ParseI64(cols[5], st) ||
+                !ParseI64(cols[6], last_login) || !ParseI64(cols[7], created)) {
+                lua_pushboolean(state, false);
+                lua_pushnil(state);
+                lua_pushinteger(state, 0);
+                engine->ProtectedCall(3, 0, "db_auth_load");
+                return;
+            }
+            lua_pushboolean(state, true);
+            lua_createtable(state, 0, 8);
+            lua_pushlstring(state, cols[0].data(), cols[0].size()); lua_setfield(state, -2, "account");
+            lua_pushlstring(state, cols[1].data(), cols[1].size()); lua_setfield(state, -2, "password_salt");
+            lua_pushlstring(state, cols[2].data(), cols[2].size()); lua_setfield(state, -2, "password_hash");
+            lua_pushlstring(state, cols[3].data(), cols[3].size()); lua_setfield(state, -2, "token_hash");
+            lua_pushinteger(state, expire);     lua_setfield(state, -2, "token_expire_at");
+            lua_pushinteger(state, st);         lua_setfield(state, -2, "status");
+            lua_pushinteger(state, last_login); lua_setfield(state, -2, "last_login_at");
+            lua_pushinteger(state, created);    lua_setfield(state, -2, "created_at");
+            lua_pushinteger(state, 0);
+            engine->ProtectedCall(3, 0, "db_auth_load");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbAuthCreate(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || !lua_istable(L, 1) || !lua_isfunction(L, 2)) {
+        return Reject(L, "invalid_argument");
+    }
+    auto read_str = [&](const char* field, size_t max_len, std::string& out) -> bool {
+        lua_getfield(L, 1, field);
+        if (lua_type(L, -1) != LUA_TSTRING) { lua_pop(L, 1); return false; }
+        auto sv = ReadString(L, -1);
+        lua_pop(L, 1);
+        if (sv.size() > max_len) return false;
+        out.assign(sv.data(), sv.size());
+        return true;
+    };
+    auto read_i64 = [&](const char* field, int64_t& out) -> bool {
+        lua_getfield(L, 1, field);
+        if (!lua_isinteger(L, -1)) { lua_pop(L, 1); return false; }
+        out = lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        return out >= 0;
+    };
+    std::string account, salt, hash, token_hash;
+    int64_t expire = 0, now = 0;
+    if (!read_str("account", 64, account) || account.empty() ||
+        !read_str("password_salt", 32, salt) || salt.size() != 32 ||
+        !read_str("password_hash", 64, hash) || hash.size() != 64 ||
+        !read_str("token_hash", 64, token_hash) ||
+        !read_i64("token_expire_at", expire) || !read_i64("now", now) || now <= 0) {
+        return Reject(L, "invalid_fields");
+    }
+    const int64_t shard = game::core::crypto::AccountShardKey(account);
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(shard,
+        "INSERT INTO `d_account` (`account`, `password_salt`, `password_hash`, `token_hash`, "
+        "`token_expire_at`, `status`, `last_login_at`, `created_at`, `updated_at`) "
+        "VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)",
+        {game::db::SqlParam(account), game::db::SqlParam(salt), game::db::SqlParam(hash),
+         game::db::SqlParam(token_hash), expire, now, now, now},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            lua_pushinteger(state, r.ok ? static_cast<lua_Integer>(r.affected_rows) : 0);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_auth_create");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbAuthUpdateToken(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 5 || lua_type(L, 1) != LUA_TSTRING || lua_type(L, 2) != LUA_TSTRING ||
+        !lua_isinteger(L, 3) || !lua_isinteger(L, 4) || !lua_isfunction(L, 5)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto account = ReadString(L, 1);
+    const auto token_hash = ReadString(L, 2);
+    const int64_t expire = lua_tointeger(L, 3);
+    const int64_t last_login = lua_tointeger(L, 4);
+    if (account.empty() || account.size() > 64 || token_hash.size() > 64 ||
+        expire < 0 || last_login < 0) {
+        return Reject(L, "invalid_argument");
+    }
+    const int64_t now = game::core::TimeUtil::NowSec();
+    const int64_t shard = game::core::crypto::AccountShardKey(account);
+    lua_pushvalue(L, 5);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(shard,
+        "UPDATE `d_account` SET `token_hash` = ?, `token_expire_at` = ?, "
+        "`last_login_at` = IF(? > 0, ?, `last_login_at`), `updated_at` = ? "
+        "WHERE `account` = ?",
+        {game::db::SqlParam(token_hash), expire, last_login, last_login, now, game::db::SqlParam(account)},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            lua_pushinteger(state, r.ok ? static_cast<lua_Integer>(r.affected_rows) : 0);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_auth_update_token");
         });
     return FinishSubmit(L, ref, status);
 }

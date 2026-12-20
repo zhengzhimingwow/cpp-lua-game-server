@@ -3,6 +3,7 @@ syntax = "proto3";
 package game.client;
 
 import "client/errors.proto";
+import public "client/auth.proto";
 import public "client/brawl.proto";
 import public "client/rank.proto";
 import public "client/quest.proto";
@@ -17,9 +18,16 @@ enum MessageId {
   MSG_C2S_PING = 1103;
   MSG_S2C_PONG = 1104;
 
-  // 2001~2099：开发期登录/创角（正式账号鉴权接入后替换）
-  MSG_C2S_DEV_LOGIN = 2001;
-  MSG_S2C_DEV_LOGIN = 2002;
+  // 2001~2099：正式账号注册、登录、Token 自动重连、退出与顶号下线通知
+  MSG_C2S_REGISTER = 2001;
+  MSG_S2C_REGISTER = 2002;
+  MSG_C2S_LOGIN = 2003;
+  MSG_S2C_LOGIN = 2004;
+  MSG_C2S_TOKEN_LOGIN = 2005;
+  MSG_S2C_TOKEN_LOGIN = 2006;
+  MSG_C2S_LOGOUT = 2007;
+  MSG_S2C_LOGOUT = 2008;
+  MSG_S2C_KICKED = 2009;
 
   // 2101~2199：小象团团 · 街头乐斗 M1 核心玩法
   MSG_C2S_FIGHTER_INFO = 2101;

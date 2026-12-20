@@ -224,6 +224,20 @@ CREATE TABLE IF NOT EXISTS `d_user_quest` (
     KEY `idx_user_reset` (`user_id`, `reset_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家任务与成就领奖记录';
 
+-- 15. 正式账号凭证与会话令牌表（按账号全局唯一，仅存加盐哈希与令牌摘要，不走延迟快照）
+CREATE TABLE IF NOT EXISTS `d_account` (
+    `account`         VARCHAR(64) NOT NULL COMMENT '登录账号名(3~32位字母数字下划线)',
+    `password_salt`   VARCHAR(32) NOT NULL COMMENT '16字节CSPRNG盐值Hex',
+    `password_hash`   VARCHAR(64) NOT NULL COMMENT 'PBKDF2-HMAC-SHA256派生哈希Hex',
+    `token_hash`      VARCHAR(64) NOT NULL COMMENT '当前有效会话令牌SHA-256 Hex(空=已失效)',
+    `token_expire_at` BIGINT      NOT NULL DEFAULT 0 COMMENT '会话令牌过期时间戳(秒)',
+    `status`          INT         NOT NULL DEFAULT 0 COMMENT '账号状态: 0=正常 1=封禁',
+    `last_login_at`   BIGINT      NOT NULL DEFAULT 0 COMMENT '最近登录时间戳(秒)',
+    `created_at`      BIGINT      NOT NULL DEFAULT 0 COMMENT '注册时间戳(秒)',
+    `updated_at`      BIGINT      NOT NULL DEFAULT 0 COMMENT '最后更新时间戳(秒)',
+    PRIMARY KEY (`account`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='正式账号凭证与会话令牌表';
+
 -- ============================================================================
 -- 静态配置库表结构 (game_cfg_db)
 -- ============================================================================

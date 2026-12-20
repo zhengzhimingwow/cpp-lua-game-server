@@ -341,7 +341,7 @@ end
 
 > 以下是当前调用方式。拆表和拆接口的原因见[设计过程](PLAYER_DATA_DESIGN.md#1-设计过程)，断线、回包和重登顺序见[玩家生命周期](PLAYER_DATA_DESIGN.md#3-玩家生命周期)。
 
-[player.lua](../scripts/gamesvr/player.lua) 负责创角、会话绑定、主动保存和下线释放。[player_base.lua](../scripts/gamesvr/player_base.lua) 管理基础资料和进度。[玩家物品模块](ITEMS.md)统一处理金币与堆叠物品。登录按 UID 读取非零物品，每行按 `(user_id, item_id)` 挂接到玩家存盘分组。由业务层提供已确认的角色 UID。当前使用开发登录，正式账号鉴权待接入。WebSocket 握手成功后会创建会话，收发回显和心跳不会自动关联玩家。
+[player.lua](../scripts/gamesvr/player.lua) 负责创角、会话绑定、主动保存和下线释放。[player_base.lua](../scripts/gamesvr/player_base.lua) 管理基础资料和进度。[玩家物品模块](ITEMS.md)统一处理金币与堆叠物品。登录按 UID 读取非零物品，每行按 `(user_id, item_id)` 挂接到玩家存盘分组。账号注册、密码/令牌校验与异地顶号释放统一由 [auth.lua](../scripts/gamesvr/auth.lua) 完成，再调用 `player.load(uid)` 绑定会话。WebSocket 握手成功后会创建会话，收发回显和心跳不会自动关联玩家。
 
 ```lua
 local player = require("gamesvr.player")
@@ -1393,3 +1393,18 @@ Chrome Playwright 回归（`npm test --prefix tools/tuantuan`）通过，新增�
 | Debug 构建与 CTest | 18/18 通过（新增 `quest_system` 覆盖打卡领奖、防重领、多档同规则、跨日/跨周/永久重置、老角色保底、分类与全量一键领、物品上限部分领与回滚、排行榜锁互斥及全模块热更；`test_config.lua` 新增 `s_quest` 非法热更拒绝） |
 | 临时 MySQL + 真 WebSocket E2E | `test_quest_e2e.py`、`test_rank_e2e.py` 与 `test_game_config.py` 全通过，验证登录打卡、踢馆首通、一键领奖、`d_user_quest` 落库与重启防重领 |
 | H5 回归与视觉验收 | `npm test --prefix tools/tuantuan` 通过；Chrome 连接本机真实 `game_server` + MySQL 完成 `1280×720`（红点、每日/每周/成就三页签、一键领奖后金币 `0 -> 30` 与红点清零）及 `660×320` 移动端横屏截图验收，零报错零遮挡 |
+
+### 正式账号体系（注册/登录、Token 免密重连、异地顶号互踢与安全切号）
+
+**2026-12-20 · 全栈（SQL + C++ OpenSSL + Proto + Lua + H5）。** 移除开发期无密码 `C2S_DevLogin`，完整上线正式账号鉴权与会话生命周期体系：
+
+* **数据库表（`sql/init.sql`）**：新增全局账号凭证表 `d_account`（主键 `account`，存 16 字节随机盐 `password_salt`、PBKDF2-HMAC-SHA256 哈希 `password_hash`、单次轮换会话令牌 SHA-256 哈希 `token_hash`、`token_expire_at`、`status`、`last_login_at`），不落明文密码与明文令牌；本机开发库已直接同步建表（15 张业务表）。
+* **C++ OpenSSL 密码学与分片 DB 接口**：新增 [crypto.{h,cpp}](../src/core/crypto.h)（OpenSSL `PKCS5_PBKDF2_HMAC` 20,000 次迭代 + `RAND_bytes` + `CRYPTO_memcmp` 常量时间比对 + FNV-1a 账号分片键）并在 `CMakeLists.txt` 链接 `OpenSSL::Crypto`；在 [lua_db.cpp](../src/script/lua_db.cpp) 注册 `cpp.auth_hash_password / auth_verify_password / auth_new_token / auth_hash_token / auth_const_eq` 与按账号分片串行的 `cpp.db_auth_load / db_auth_create / db_auth_update_token`。
+* **协议与 Lua 鉴权模块**：新增 [proto/client/auth.proto](../proto/client/auth.proto)，在 [messages.proto](../proto/client/messages.proto) 将 `2001~2009` 升级为 `C2S/S2C_Register`、`C2S/S2C_Login`、`C2S/S2C_TokenLogin`、`C2S/S2C_Logout` 与服务端下推 `S2C_Kicked`，在 [errors.proto](../proto/client/errors.proto) 注册 `106~112`（共 48 条客户端消息、43 个错误码）。[auth.lua](../scripts/gamesvr/auth.lua) 实现账号/密码校验、按账号连续失败 5 次锁 30 秒限频（热更保留状态）、每次登录/自动重连单次令牌轮换、同账号异地顶号（先鉴权→下推 `S2C_Kicked`→解绑触发 `autosave.release` 并关闭旧连接→轮询等待旧角色脏数据全部落盘释放后再 `player.load`，彻底杜绝回档与双端互踢死循环）、历史 `d_user` 老角色注册同名账号无缝认领、以及 `C2S_Logout` 不断链安全退号与结构化审计日志；[player.lua](../scripts/gamesvr/player.lua) 扩展 `logout(..., keep_session)` 支持同连接直接切号。
+* **H5 通行证浮窗与切号**：在 [proto_codec.js](../tools/web_client/proto_codec.js)、[index.html](../tools/web_client/index.html)、[style.css](../tools/web_client/style.css)、[lobby.css](../tools/web_client/lobby.css) 与 [app.js](../tools/web_client/app.js) 升级「🔑 密码登录 / ✨ 注册新号」双页签浮窗（折叠高级 WS 地址）、`localStorage` 会话令牌自动免密重连（无令牌游客保持零建链）、`S2C_Kicked` 被顶下线提示与自动清令牌回游客态、以及右上角「切号」一键安全退出按钮。
+
+| 验证 | 结果 |
+| --- | --- |
+| Debug 构建与 CTest | 19/19 通过（新增 `auth_system` 覆盖真实 OpenSSL 哈希/验密/常量比对、格式拦截、重复注册、错密不踢在线、5 次限频与热更保留、封禁拦截、带未刷盘脏数据的异地顶号零回档、Token 单次轮换防重放与过期、安全退号同连接切号及历史老角色认领；同步更新 `brawl_m1`、`client_protocol`、`lua_hot_reload` 与 `generate_tables`） |
+| 临时 MySQL + 真 WebSocket E2E | `test_auth_e2e.py`、`test_quest_e2e.py`、`test_rank_e2e.py` 与 `test_game_config.py` 全通过，验证 `d_account` 无明文存储、限频、真实顶号 `S2C_Kicked` + CLOSE 与战后金币零回档、令牌轮换与 `Logout` 作废、同连接切号及重启认领历史老角色 |
+| H5 回归与实机双端验收 | `npm test --prefix tools/tuantuan` 通过（保持游客无 WebSocket 建链）；Chrome 双上下文实机连接本机 `game_server` + MySQL 验证注册存令牌→刷新免密自动重连并轮换→`660×320` 异地登录顶下 `1280×720` 旧端弹红条提示→一键「切号」安全退号，全部零报错零遮挡 |

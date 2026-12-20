@@ -1,6 +1,6 @@
 -- ============================================================================
--- 《都市搞笑动物大乱斗》M1 业务服务层
--- 负责开发期登录/创角、体力懒恢复、PVE 街头踢馆结算与强制升级三选一。
+-- 《小象大乐斗》M1 业务服务层
+-- 负责体力懒恢复、PVE 关卡挑战结算与强制升级三选一。
 -- ============================================================================
 
 local async = require("common.async")
@@ -44,12 +44,6 @@ function M.on_second()
             if not accepted then finish(false, reason) end
         end
     end
-end
-
-local function utf8_len_valid(str, max_chars)
-    if type(str) ~= "string" or #str == 0 then return false end
-    local len = utf8.len(str)
-    return len ~= nil and len >= 1 and len <= max_chars
 end
 
 local function make_rng_seed(uid, now)
@@ -161,60 +155,6 @@ end
 
 local function send_error(conn_id, msg_id, code)
     cpp.send_proto(conn_id, "S2C_Error", { request_id = msg_id, code = code })
-end
-
--- C2S_DevLogin：开发期登录/自动创角（异步协程内执行数据库加载）
-function M.dev_login(sess, req, conn_id)
-    if sess.user_id then return cpp.ErrorCode.ERROR_ALREADY_LOGGED_IN end
-    if sess.loading then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-    if not cpp.db_enabled then return cpp.ErrorCode.ERROR_DB_DISABLED end
-    if not req.server_id or req.server_id <= 0 or not utf8_len_valid(req.account, 64) then
-        return cpp.ErrorCode.ERROR_INVALID_ARGUMENT
-    end
-
-    local existing_uid = PlayerBase.find_by_account(req.server_id, req.account)
-    if not existing_uid and not utf8_len_valid(req.name, 64) then
-        return cpp.ErrorCode.ERROR_INVALID_NAME
-    end
-
-    local started = async.run(conn_id, function()
-        cpp.prepare_ids(req.server_id, "battle")
-        cpp.prepare_ids(req.server_id, "record")
-        local uid = PlayerBase.find_by_account(req.server_id, req.account)
-        local is_new = false
-        if not uid then
-            -- 首次创角前若区服号段尚未预热，主动触发一次并短暂等待就绪。
-            local ready, why = cpp.prepare_ids(req.server_id, "user")
-            if not ready and why == "pending" then
-                if not async.sleep(100) then return end
-            end
-            local ok, created_uid = player.create(req.server_id, req.account, req.name)
-            if not ok then
-                send_error(conn_id, cpp.MessageId.C2S_DevLogin, cpp.ErrorCode.ERROR_INTERNAL)
-                return
-            end
-            uid = created_uid
-            is_new = true
-        end
-
-        local ok, reason = player.load(uid)
-        if not ok then
-            local code = reason == "player_busy" and cpp.ErrorCode.ERROR_PLAYER_BUSY
-                or cpp.ErrorCode.ERROR_INTERNAL
-            send_error(conn_id, cpp.MessageId.C2S_DevLogin, code)
-            return
-        end
-
-        local now = cpp.now_sec()
-        local profile = M.build_profile(uid, now)
-        Event.emit(EVENT.PLAYER_LOGIN, uid, is_new, now)
-        cpp.send_proto(conn_id, "S2C_DevLogin", {
-            is_new_user = is_new,
-            profile = profile,
-        })
-    end)
-
-    return started and cpp.ErrorCode.ERROR_OK or cpp.ErrorCode.ERROR_INTERNAL
 end
 
 -- C2S_FighterInfo

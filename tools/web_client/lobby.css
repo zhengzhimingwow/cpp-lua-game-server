@@ -165,7 +165,35 @@
   margin: auto;
   display: flex;
   flex-direction: column;
-  gap: clamp(7px, 1.4cqh, 12px);
+  gap: clamp(6px, 1.25cqh, 11px);
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.auth-tabs .rank-tab {
+  width: 100%;
+  justify-content: center;
+}
+
+.ws-advanced {
+  border-radius: 10px;
+  border: 1px solid rgba(154, 184, 232, 0.24);
+  background: rgba(10, 15, 36, 0.56);
+  padding: clamp(4px, 0.8cqh, 7px) 10px;
+}
+.ws-advanced summary {
+  cursor: pointer;
+  font-size: clamp(9px, 0.9cqw, 11px);
+  font-weight: 800;
+  color: var(--muted);
+  user-select: none;
+}
+.ws-advanced[open] summary {
+  margin-bottom: 6px;
+  color: var(--cyan-hi);
 }
 
 .login-hero-badge {

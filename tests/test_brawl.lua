@@ -177,6 +177,39 @@ do
         sent_packets[#sent_packets + 1] = { conn_id = conn_id, name = name, data = decoded }
         return true
     end
+    local mem_accounts = {}
+    cpp.db_auth_load = function(account, cb)
+        cb(true, mem_accounts[account], 0)
+        return true
+    end
+    cpp.db_auth_create = function(row, cb)
+        if mem_accounts[row.account] then
+            cb(false, 0, 1062)
+            return true
+        end
+        mem_accounts[row.account] = {
+            account = row.account,
+            password_salt = row.password_salt,
+            password_hash = row.password_hash,
+            token_hash = row.token_hash,
+            token_expire_at = row.token_expire_at,
+            status = 0,
+            last_login_at = row.now,
+            created_at = row.now,
+        }
+        cb(true, 1, 0)
+        return true
+    end
+    cpp.db_auth_update_token = function(account, token_hash, expire_at, last_login, cb)
+        local row = mem_accounts[account]
+        if not row then cb(true, 0, 0); return true end
+        row.token_hash = token_hash
+        row.token_expire_at = expire_at
+        if last_login > 0 then row.last_login_at = last_login end
+        cb(true, 1, 0)
+        return true
+    end
+
     cpp.db_insert_user = function(base, fighter, arsenal, cb)
         local uid = next_uid; next_uid = next_uid + 1
         base.user_id = uid
@@ -276,14 +309,15 @@ do
     assert(handler.C2S_ChooseUpgrade(sess, { chosen_id = 1002 }) == cpp.ErrorCode.ERROR_NOT_LOGGED_IN)
 
     -- 创角参数校验
-    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "player1", name = "" }, 1) == cpp.ErrorCode.ERROR_INVALID_NAME)
-    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "", name = "飞奔团团" }, 1) == cpp.ErrorCode.ERROR_INVALID_ARGUMENT)
+    assert(handler.C2S_Register(sess, { server_id = 1, account = "player1", password = "secret123", name = "" }, 1) == cpp.ErrorCode.ERROR_INVALID_NAME)
+    assert(handler.C2S_Register(sess, { server_id = 1, account = "", password = "secret123", name = "飞奔团团" }, 1) == cpp.ErrorCode.ERROR_INVALID_ACCOUNT)
     expect_none()
 
-    -- 正常首次登录自动创角
-    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "player1", name = "飞奔团团" }, 1) == cpp.ErrorCode.ERROR_OK)
+    -- 正常首次注册自动创角
+    assert(handler.C2S_Register(sess, { server_id = 1, account = "player1", password = "secret123", name = "飞奔团团" }, 1) == cpp.ErrorCode.ERROR_OK)
     local login_pkt = sent_packets[#sent_packets]
-    assert(login_pkt and login_pkt.name == "S2C_DevLogin" and login_pkt.data.is_new_user == true)
+    assert(login_pkt and login_pkt.name == "S2C_Register" and login_pkt.data.is_new_user == true)
+    assert(#login_pkt.data.session_token == 64 and login_pkt.data.account == "player1")
     assert(login_pkt.data.profile.species_id == 7 and login_pkt.data.profile.stats.hp_max == 100)
     assert(login_pkt.data.profile.level == 1 and login_pkt.data.profile.stamina == 100)
     assert(#login_pkt.data.profile.weapon_ids == 1 and login_pkt.data.profile.weapon_ids[1] == 1001)
@@ -299,7 +333,7 @@ do
     assert(G.State.residents[sess.user_id].defense == initial)
 
     -- 已登录重复登录 -> ERROR_ALREADY_LOGGED_IN
-    assert(handler.C2S_DevLogin(sess, { server_id = 1, account = "player1", name = "飞奔团团" }, 1) == cpp.ErrorCode.ERROR_ALREADY_LOGGED_IN)
+    assert(handler.C2S_Login(sess, { server_id = 1, account = "player1", password = "secret123", name = "飞奔团团" }, 1) == cpp.ErrorCode.ERROR_ALREADY_LOGGED_IN)
 
     -- C2S_FighterInfo 往返校验
     local info_name, info_fields = handler.C2S_FighterInfo(sess)
@@ -450,9 +484,9 @@ do
 
     -- ==================== 4. M2 异步 PvP、防守快照、战报回放与复仇测试 ====================
     cpp.get_date_int = function() return 20261212 end
-    -- 2 号玩家登录创建对手快照
+    -- 2 号玩家注册登录创建对手快照
     local sess2 = assert(G.State.sessions[2])
-    assert(handler.C2S_DevLogin(sess2, { server_id = 1, account = "player2", name = "广场舞团团" }, 2) == cpp.ErrorCode.ERROR_OK)
+    assert(handler.C2S_Register(sess2, { server_id = 1, account = "player2", password = "secret123", name = "广场舞团团" }, 2) == cpp.ErrorCode.ERROR_OK)
     local uid1, uid2 = sess.user_id, sess2.user_id
     assert(G.State.residents[uid1].defense and G.State.residents[uid2].defense)
     expect_snapshot(EVENT.PLAYER_LOGIN, uid2, true, fake_now)
@@ -557,7 +591,7 @@ do
     OnClose(2, "duplicate")
     expect_none()
     OnConnect(2, "brawl_test_client_2")
-    assert(handler.C2S_DevLogin(G.State.sessions[2], { server_id = 1, account = "player2" }, 2) == cpp.ErrorCode.ERROR_OK)
+    assert(handler.C2S_Login(G.State.sessions[2], { server_id = 1, account = "player2", password = "secret123" }, 2) == cpp.ErrorCode.ERROR_OK)
     expect_snapshot(EVENT.PLAYER_LOGIN, uid2, false, fake_now)
     expect_none()
 

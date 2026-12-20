@@ -15,6 +15,7 @@ if(NOT Protobuf_FOUND)
     find_package(Protobuf MODULE REQUIRED)
 endif()
 find_package(Boost 1.74 CONFIG REQUIRED)
+find_package(OpenSSL REQUIRED)
 
 # 编译告警配置
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -155,6 +156,7 @@ add_library(game_base STATIC
     src/core/logger.cpp
     src/core/timer.cpp
     src/core/app.cpp
+    src/core/crypto.cpp
     src/core/rank_index.cpp
     src/net/ws_server.cpp
     src/script/lua_engine.cpp
@@ -172,7 +174,7 @@ add_dependencies(game_base lua_enums)
 target_include_directories(game_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${GENERATED_DIR}")
 # MySQL 头文件按系统头处理，避免第三方头触发 -Wpedantic 告警
 target_include_directories(game_base SYSTEM PUBLIC "${MYSQL_INCLUDE_DIR}")
-target_link_libraries(game_base PUBLIC lua54 client_proto "${MYSQL_CLIENT_LIB}" Threads::Threads
+target_link_libraries(game_base PUBLIC lua54 client_proto "${MYSQL_CLIENT_LIB}" OpenSSL::Crypto Threads::Threads
                                PRIVATE Boost::headers)
 
 # ============================================================================
@@ -228,6 +230,10 @@ if(BUILD_TESTING)
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_quest_e2e.py"
                     "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
         set_tests_properties(quest_e2e PROPERTIES TIMEOUT 120)
+        add_test(NAME auth_e2e
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_auth_e2e.py"
+                    "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
+        set_tests_properties(auth_e2e PROPERTIES TIMEOUT 120)
     endif()
     add_executable(test_async tests/test_async.cpp)
     target_link_libraries(test_async PRIVATE game_base)
@@ -249,6 +255,7 @@ if(BUILD_TESTING)
     add_test(NAME player_behavior COMMAND test_module_manager --behavior)
     add_test(NAME rank_system COMMAND test_module_manager --rank)
     add_test(NAME quest_system COMMAND test_module_manager --quest)
+    add_test(NAME auth_system COMMAND test_module_manager --auth)
     add_test(NAME monitor COMMAND test_module_manager --monitor)
     add_test(NAME module_lifecycle
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_module_lifecycle.py"

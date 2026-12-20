@@ -140,8 +140,8 @@ def exercise(server, address, work, protoc, sql):
         raise AssertionError(f"Missing {expected}\n{server_logs(work)}")
 
     def login(conn, account, hp, threshold):
-        profile = request(conn, protoc, 2001, "DevLogin",
-                          f'server_id: 1 account: "{account}" name: "{account}"')
+        profile = request(conn, protoc, 2001, "Register",
+                          f'server_id: 1 account: "{account}" password: "pass123456" name: "{account}"')
         assert "is_new_user: true" in profile, profile
         assert number(profile, "species_id") == 7, profile
         assert number(profile, "hp_max") == hp, profile
@@ -387,7 +387,7 @@ def main(game_server, protoc):
             offline = sql("SELECT user_id FROM game_svr_db.d_user WHERE account <> 'online'").splitlines()
             with child(command, cwd=work, env=env) as server:
                 with websocket(server, address) as conn:
-                    profile = request(conn, protoc, 2001, "DevLogin", 'server_id: 1 account: "online"')
+                    profile = request(conn, protoc, 2003, "Login", 'server_id: 1 account: "online" password: "pass123456"')
                     assert "is_new_user: true" not in profile and number(profile, "hp_max") == 117, profile
                     weekly = request(conn, protoc, 2303, "CounterList", "counter_id: 4 scope_ids: 8")
                     assert number(weekly, "free_left") == 3 and number(weekly, "paid_left") == 2, weekly
@@ -409,7 +409,7 @@ def main(game_server, protoc):
                     live = check_history(conn, protoc, sql, saved, balances)
                     assert progress(conn, protoc, 105) == 5 and progress(conn, protoc, 201) == 0
                 with websocket(server, address) as elephant:
-                    restored = request(elephant, protoc, 2001, "DevLogin", 'server_id: 1 account: "tuantuan"')
+                    restored = request(elephant, protoc, 2003, "Login", 'server_id: 1 account: "tuantuan" password: "pass123456"')
                     assert number(restored, "species_id") == 7 and "is_new_user: true" not in restored, restored
                     rid = number(elephant_replay, "replay_id")
                     assert request(elephant, protoc, 2207, "GetBattleReplay", f"replay_id: {rid}") == elephant_replay

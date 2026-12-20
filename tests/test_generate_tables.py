@@ -68,9 +68,11 @@ REPLACE INTO `s_sample` (`label`, `item_id`) VALUES
         self.assertIn("struct DRankEntry {", out)
         self.assertIn("struct DRankPvpWin {", out)
         self.assertIn("struct DRankReward {", out)
+        self.assertIn("struct DAccount {", out)
         self.assertNotIn("add(TableStore<DRankEntry>", out)
         self.assertNotIn("add(TableStore<DRankPvpWin>", out)
         self.assertNotIn("add(TableStore<DRankReward>", out)
+        self.assertNotIn("add(TableStore<DAccount>", out)
         self.assertIn('FROM `d_user_item` WHERE `user_id` = ? AND `item_id` = ?"', out)
         self.assertNotIn("add(TableStore<DUserArsenal>", out)
         base = out.split("struct DUser {")[1].split("\n};")[0]

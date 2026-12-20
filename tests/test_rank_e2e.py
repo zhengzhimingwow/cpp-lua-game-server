@@ -68,9 +68,9 @@ def main():
             with child([binary, "gamesvr", str(port1), str(ROOT / "scripts")], cwd=work, env=env1) as srv1:
                 wait_server_ready(port1, srv1, work)
                 with websocket(srv1, (HOST, port1)) as conn_a, websocket(srv1, (HOST, port1)) as conn_b:
-                    # 登录两名玩家：alpha 与 beta
-                    pa = request(conn_a, protoc, 2001, "DevLogin", 'server_id: 1 account: "alpha" name: "阿青"')
-                    pb = request(conn_b, protoc, 2001, "DevLogin", 'server_id: 1 account: "beta" name: "小橙"')
+                    # 注册并登录两名玩家：alpha 与 beta
+                    pa = request(conn_a, protoc, 2001, "Register", 'server_id: 1 account: "alpha" password: "pass123456" name: "阿青"')
+                    pb = request(conn_b, protoc, 2001, "Register", 'server_id: 1 account: "beta" password: "pass123456" name: "小橙"')
                     uid_a = number(pa, "user_id")
                     uid_b = number(pb, "user_id")
 
@@ -134,7 +134,7 @@ def main():
 
                 # 重登 alpha：离线获奖红点、获奖榜、原子领奖、重复领奖拒绝、战后存盘不覆盖金币！
                 with websocket(srv2, (HOST, port2)) as conn_a:
-                    request(conn_a, protoc, 2001, "DevLogin", 'server_id: 1 account: "alpha" name: "阿青"')
+                    request(conn_a, protoc, 2003, "Login", 'server_id: 1 account: "alpha" password: "pass123456"')
                     items_before = amounts(request(conn_a, protoc, 2301, "ItemList", ""))
                     gold_before = items_before[1]
 
@@ -166,7 +166,7 @@ def main():
                 beta_rows_before = int(sql(f"SELECT COUNT(*) FROM game_svr_db.d_user_item WHERE user_id={uid_b} AND item_id=1"))
                 assert beta_rows_before == 0, f"expected beta to have no gold row yet, got {beta_rows_before}"
                 with websocket(srv2, (HOST, port2)) as conn_b:
-                    request(conn_b, protoc, 2001, "DevLogin", 'server_id: 1 account: "beta" name: "小橙"')
+                    request(conn_b, protoc, 2003, "Login", 'server_id: 1 account: "beta" password: "pass123456"')
                     b_claimed = request(conn_b, protoc, 2407, "ClaimRankReward", "board_id: 1 period_id: 1")
                     beta_expected_gold = number(b_claimed, "gold_balance")
                     assert beta_expected_gold in (2000, 3000), beta_expected_gold

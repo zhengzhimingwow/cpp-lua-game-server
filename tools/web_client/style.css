@@ -344,6 +344,9 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .icon-pill:hover:not(:disabled) { filter: brightness(1.16); border-color: var(--gold); transform: translateY(-1px); }
 .icon-pill:active:not(:disabled) { transform: scale(0.95); }
+.logout-pill { border-color: rgba(255, 134, 148, 0.58); }
+.logout-pill .ui-ico { color: #ff99a4; }
+.logout-pill:hover:not(:disabled) { border-color: #ff6b7b; }
 
 .conn-dot {
   width: 8px;
