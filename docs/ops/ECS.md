@@ -97,3 +97,5 @@ curl -fsS http://127.0.0.1:19080/battle2d/assets/manifest.json | cmp - web/battl
 同日，通过 SSH 转发逐字节核对全部 29 个 H5 文件。Chrome 中 15 件道具逐一试招通过。测试区 99991 的旧号成功播放原战报，新号免费踢馆一次，回放日志和双方血量与实战一致。重登后再回放仍为 50 金币、免费使用 1 次、付费 0 次和 1 场战报。未替玩家选择待领悟选项。非同源 WebSocket 请求返回 403，旧版动画文件返回 404。
 
 2026-12-19，在 Nginx 新增 `0.0.0.0:80` 监听实现公网直连（无需 SSH 转发），保留 `127.0.0.1:19080` 本机健康检查入口。直接通过公网 `http://47.102.44.119/` 验证 Chrome 页面与双 3D 团团加载无报错、`ws://47.102.44.119/ws` 握手成功、非同源 `/ws` 返回 `403`。
+
+2026-12-26，发布提交 `0e2bcff`（经典 2D 企鹅武馆美术与双兵器、主线任务、通用邮件系统及战斗美术首轮优化）。停服前备份旧库至 `/var/backups/cpp-lua-game/pre-0e2bcff-20261226-182017/db-backup.sql`，随后全清并按最新 `sql/init.sql`（16 张业务表）与 `sql/cfg_seed.sql`（17 张配置表，含 28 条任务与双兵器）重建 `game_svr_db` 与 `game_cfg_db`，核对 `s_item(1)` 中文编码为 `E98791E5B881` 及 `game_svr` 账号权限。在独立目录 `build-0e2bcff` 完成 GCC 13 Release 构建，替换 `/opt/cpp-lua-game/{bin,scripts,web}` 并通过 63 个文件 `SHA256SUMS` 校验，重建 `web` 容器并启动 `cpp-lua-game`。启动日志确认 `source=game_cfg_db`、`ws://127.0.0.1:19901/` 监听正常；公网验证 `http://47.102.44.119/` 新版 2D 网页与 WebP 资源与本地逐字节一致、旧 3D 路径返回 `404`、同源 `/ws` 完成 Protobuf `C2S_Ping -> S2C_Pong` 往返、非同源 `/ws` 返回 `403`。
