@@ -1,4 +1,4 @@
-// 企鹅大乐斗 2D 独立演武场入口（当前实装 2 把真实 GPT 兵器：开山金锤 + 金月弯镰）
+// 大乐斗 2D 独立演武场入口（当前实装 2 把真实 GPT 兵器：开山金锤 + 金月弯镰）
 
 import { Battle2DEngine } from "./replay_engine.js";
 import { SHOWCASE_REPLAY, FULL_MECHANICS_REPLAY, buildSingleDemoReplay } from "./demo_replays.js";

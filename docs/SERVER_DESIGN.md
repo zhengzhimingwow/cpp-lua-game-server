@@ -626,7 +626,7 @@ cpp-lua-game-server/
 ├── AGENTS.md                    # 项目开发约定
 ├── assets/                      # [美术源文件] 企鹅角色素体、兵器原图与参考动图
 │   └── art/                     #   characters/ | weapons/ | references/ | README.md
-├── client/                      # [H5 游戏客户端] 正式 2D 企鹅大乐斗前端
+├── client/                      # [H5 游戏客户端] 正式 2D 大乐斗前端
 │   ├── index.html               #   正式游戏入口
 │   ├── styles/                  #   样式分层（base.css / panels.css / stage.css）
 │   ├── js/                      #   前端核心（app.js / net / data / ui）
@@ -674,7 +674,7 @@ cpp-lua-game-server/
 
 ## 9. 分阶段实施路线图（Milestones）
 
-战斗美术首轮优化已落地，后续复核武器材质与动作关键帧，见[战斗美术验收](systems/BRAWL_MVP_DESIGN.md#战斗美术验收)。
+战斗美术首轮优化已落地，越王勾践剑已出待审稿，后续复核武器材质与动作关键帧，见[战斗美术验收](systems/BRAWL_MVP_DESIGN.md#战斗美术验收)。
 
 
 * **Milestone 1：C++ 极简高性能底座 + Lua 虚拟机跑通**
@@ -1459,3 +1459,7 @@ tests/test_tuantuan.mjs 验证 100% 全屏主舞台尺寸、登录与试招浮�
 ### 2026-12-26 战斗美术首轮优化
 
 共用场景加入分层山雾、石台光照与接触阴影，补充握柄遮挡。放大双方信息，演示页性能数据改为按需显示。Edge 检查 850×480 金锤和 667×375 弯镰，控制栏均无横向溢出。正式服登录后的战斗界面尚未复测。
+
+### 越王勾践剑待审稿
+
+新增透明原图及轴线检查，384 像素基准偏差 0.21 像素。尚未配置武器或接入战斗。

@@ -4,7 +4,7 @@ import { STAGE_W } from "./arena.js";
 
 export class BattleHUD {
   constructor() {
-    this.bannerText = "企鹅大乐斗";
+    this.bannerText = "大乐斗";
     this.roundNum = 0;
     this.bannerPop = 0;
     this.koAlpha = 0;

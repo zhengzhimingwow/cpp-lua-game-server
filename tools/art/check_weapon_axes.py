@@ -15,6 +15,7 @@ AXES = {
     "electric_baton": [(70,134,70,6)],
     "telescopic_baton": [(23,117,125,14)],
     "xiaoli_dagger": [(70,97,70,7)],
+    "goujian_sword": [(69,129,69,4)],
     "yitian_sword": [(31,115,132,9,15,30)],
     "cixiong_twin_swords": [(53,111,53,6,20,41),(87,111,87,6,20,41)],
     "dagou_staff": [(25,118,127,12)],

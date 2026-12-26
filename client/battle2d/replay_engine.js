@@ -1,4 +1,4 @@
-// 企鹅大乐斗 2D 标准战报演出引擎（直接对接服务端 proto/client/brawl.proto BattleReplay）
+// 大乐斗 2D 标准战报演出引擎（直接对接服务端 proto/client/brawl.proto BattleReplay）
 // 支持：4 套可复用武器动作模板 + 全部 12 种 BattleActionType + 8 种 BattleFlag + 连击衔接 + 跳过/倍速 + 权威血量同步
 
 import { DojoArena, STAGE_W, STAGE_H, GROUND_Y } from "./arena.js";

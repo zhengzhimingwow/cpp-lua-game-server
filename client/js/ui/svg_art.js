@@ -1,4 +1,4 @@
-// 企鹅大乐斗 2D 头像与兵器图标组件（统一使用 assets/art 构建出的轻量 WebP 资源）
+// 大乐斗 2D 头像与兵器图标组件（统一使用 assets/art 构建出的轻量 WebP 资源）
 import { WEAPONS } from "../data/game_data.js";
 
 export function tuantuanPortrait(rival = false, boss = false) {

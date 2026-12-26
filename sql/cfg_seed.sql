@@ -1,5 +1,5 @@
 -- ============================================================================
--- 《企鹅大乐斗》静态配置库初始数据 (game_cfg_db)
+-- 《大乐斗》静态配置库初始数据 (game_cfg_db)
 -- 支持幂等重复执行；需在 sql/init.sql 建表之后使用具备写权限的维护账号导入。
 -- ============================================================================
 SET NAMES utf8mb4;
@@ -42,7 +42,7 @@ REPLACE INTO `s_level_exp` (`level`, `need_exp`, `hp_gain`, `stat_points`, `pick
 (29, 1225, 15, 6, 1),
 (30,    0, 15, 6, 1);
 
--- 3. 企鹅大乐斗兵器配置（当前精选 2 把主力兵器，后续按需扩充）
+-- 3. 大乐斗兵器配置（当前精选 2 把主力兵器，后续按需扩充）
 REPLACE INTO `s_weapon` (
     `weapon_id`, `name`, `category`, `base_dmg`, `attr_scale_bp`, `hit_mod_bp`,
     `max_uses`, `effect_type`, `effect_prob_bp`, `effect_val`, `effect_val2`, `drop_weight`, `flavor_text`
@@ -182,7 +182,7 @@ REPLACE INTO `s_rank_reward_tier` (`tier_id`, `rank_from`, `rank_to`, `gold`) VA
 -- 17. 主线任务、每日任务、每周任务与成长成就配置（复用 s_behavior_rule 进度与 s_reward 奖励包）
 -- category=4 为主线任务链：通过 prev_quest_id 线性串联，支持任意永久行为规则（当前先纳入踢馆，后续可直接按 rule_id + jump_type 扩展其他类型）
 REPLACE INTO `s_quest` (`quest_id`, `category`, `sort_order`, `prev_quest_id`, `title`, `desc_text`, `rule_id`, `target`, `reward_id`, `jump_type`, `enabled`) VALUES
-(1001, 1,  10,    0, '每日打卡报到',     '今日登录《企鹅大乐斗》1 次即可领取',           501,   1, 11, '',        1),
+(1001, 1,  10,    0, '每日打卡报到',     '今日登录《大乐斗》1 次即可领取',           501,   1, 11, '',        1),
 (1002, 1,  20,    0, '闯关热身赛',       '今日发起 1 次踢馆挑战',                         101,   1, 11, 'pve',     1),
 (1003, 1,  30,    0, '踢馆小能手',       '今日累计完成 3 次踢馆挑战',                     101,   3, 12, 'pve',     1),
 (1004, 1,  40,    0, '切磋交朋友',       '今日参与 1 场乐斗切磋',                         202,   1, 12, 'pvp',     1),

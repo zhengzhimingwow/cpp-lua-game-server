@@ -1,4 +1,4 @@
-# 企鹅大乐斗 2D 美术资源库
+# 大乐斗 2D 美术资源库
 
 本目录统一存放**原始高清美术源文件**（透明底 PNG 与动作参考），所有文件按固定前缀和 ID 命名。运行 `python3 tools/art/build_2d_assets.py` 即可自动裁边压缩并导出为游戏运行时使用的轻量化 WebP 资源包（输出到 `client/battle2d/assets/` 与 `manifest.json`）。
 
@@ -42,3 +42,7 @@
 在 macOS 上安装 Pillow 后，进入 `tools/art/vector` 执行 `npm install && npm run build`。对照图使用系统字体 Hiragino Sans GB。脚本从中心线绘制三件武器，输出到 [vector_samples](vector_samples/comparison.png)，不会覆盖原图。SVG 坐标以中心线为 x=0，纵轴范围 0 到 1000。握点见 grips.json，单位为未裁边的 384 像素方图坐标。导出时检查透明轮廓左右镜像差异，色彩高光允许不对称。
 
 [如意金箍棒精绘对比](vector_samples/ruyi_comparison.png) 由 `premium.cjs` 和 `export.py` 生成。原图竖放，对比图横放。精绘版使用独立文件名 `ruyi_premium`，握点为 384 方图中的 (192, 241)。
+
+### [越王勾践剑待审稿](weapons/pending/goujian_sword.png)
+
+1254 × 1254 透明 PNG。参考[湖北省博物馆藏品](https://www.hbww.org.cn/zgzb/p/4694.html)，保留菱纹、蓝色剑格和圆盘剑首，放宽剑身并改用红布缠柄。未裁边握点建议 (627, 1050)，接入时需复核。

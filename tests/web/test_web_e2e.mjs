@@ -1,4 +1,4 @@
-// 《企鹅大乐斗》正式 H5 客户端端到端回归测试（需本地 game_server:9001 与 H5:8080 运行中）
+// 《大乐斗》正式 H5 客户端端到端回归测试（需本地 game_server:9001 与 H5:8080 运行中）
 import { chromium } from "playwright-core";
 
 const URL = process.env.GAME_WEB_URL || "http://127.0.0.1:8080/";

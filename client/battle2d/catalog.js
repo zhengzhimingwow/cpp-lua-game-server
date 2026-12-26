@@ -1,4 +1,4 @@
-// 企鹅大乐斗 2D 兵器目录（精简保留 2 把真实 GPT 主力兵器，与 sql/cfg_seed.sql 1:1 对齐）
+// 大乐斗 2D 兵器目录（精简保留 2 把真实 GPT 主力兵器，与 sql/cfg_seed.sql 1:1 对齐）
 
 export const ACTION = {
   WEAPON_ATK: 1,

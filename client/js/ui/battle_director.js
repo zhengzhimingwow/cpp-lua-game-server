@@ -1,4 +1,4 @@
-// 《企鹅大乐斗》正式 H5 战斗导演（基于原生 Canvas 2D Battle2DEngine，零 Three.js/GLB 开销）
+// 《大乐斗》正式 H5 战斗导演（基于原生 Canvas 2D Battle2DEngine，零 Three.js/GLB 开销）
 import { Battle2DEngine, formatEventText } from "../../battle2d/replay_engine.js";
 import { audio } from "../../battle2d/audio.js";
 import { escapeHtml } from "../net/web.js";
