@@ -71,24 +71,24 @@ export class BattleHUD {
     ctx.fill();
     ctx.stroke();
 
-    ctx.font = "900 15.5px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+    ctx.font = "900 19px 'PingFang SC', 'Microsoft YaHei', sans-serif";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#fff6de";
     const title = fighter.level > 1 ? `${fighter.name} Lv.${fighter.level}` : fighter.name;
     if (isLeft) {
       ctx.textAlign = "left";
-      ctx.fillText(title, barStartX + 14, topY + 13);
+      ctx.fillText(title, barStartX + 14, topY + 13, 148);
       ctx.textAlign = "right";
-      ctx.font = "800 14.5px ui-monospace, Menlo, monospace";
+      ctx.font = "800 18px ui-monospace, Menlo, monospace";
       ctx.fillStyle = "#ffe296";
-      ctx.fillText(`${Math.ceil(fighter.hp)} / ${fighter.maxHp}`, barStartX + barW - 14, topY + 13);
+      ctx.fillText(`${Math.ceil(fighter.hp)} / ${fighter.maxHp}`, barStartX + barW - 14, topY + 13, 148);
     } else {
       ctx.textAlign = "right";
-      ctx.fillText(title, barStartX + barW - 14, topY + 13);
+      ctx.fillText(title, barStartX + barW - 14, topY + 13, 148);
       ctx.textAlign = "left";
-      ctx.font = "800 14.5px ui-monospace, Menlo, monospace";
+      ctx.font = "800 18px ui-monospace, Menlo, monospace";
       ctx.fillStyle = "#c8ffdc";
-      ctx.fillText(`${Math.ceil(fighter.hp)} / ${fighter.maxHp}`, barStartX + 14, topY + 13);
+      ctx.fillText(`${Math.ceil(fighter.hp)} / ${fighter.maxHp}`, barStartX + 14, topY + 13, 148);
     }
     ctx.restore();
 
@@ -287,7 +287,7 @@ export class BattleHUD {
       this.roundRect(ctx, cx - 46, cy + 26, 92, 22, 11);
       ctx.fill();
       ctx.stroke();
-      ctx.font = "800 12.5px 'PingFang SC', 'Microsoft YaHei', sans-serif";
+      ctx.font = "800 16px 'PingFang SC', 'Microsoft YaHei', sans-serif";
       ctx.fillStyle = "#ffe59c";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";

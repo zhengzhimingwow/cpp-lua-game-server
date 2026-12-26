@@ -52,57 +52,28 @@ export class DojoArena {
     this.drawCloud(ctx, 975, 130, 1.2);
     this.drawCloud(ctx, 430, 178, 0.78);
 
-    // 2. 远山青黛（两层国风峰峦）
-    ctx.fillStyle = "#b5dce0";
+    // 远峰、云海和近山分层。轮廓避开中央招式牌。
+    const sun = ctx.createRadialGradient(465, 174, 32, 465, 174, 225);
+    sun.addColorStop(0, "#fffbdc");
+    sun.addColorStop(1, "rgba(255,235,177,0)");
+    ctx.fillStyle = sun;
+    ctx.fillRect(0, 0, W, 400);
+    ctx.fillStyle = "#fffdf0";
     ctx.beginPath();
-    ctx.moveTo(0, 385);
-    ctx.lineTo(130, 250);
-    ctx.lineTo(220, 290);
-    ctx.lineTo(355, 165);
-    ctx.lineTo(445, 255);
-    ctx.lineTo(540, 135);
-    ctx.lineTo(635, 238);
-    ctx.lineTo(760, 148);
-    ctx.lineTo(870, 260);
-    ctx.lineTo(1000, 190);
-    ctx.lineTo(1140, 275);
-    ctx.lineTo(W, 210);
-    ctx.lineTo(W, 410);
-    ctx.lineTo(0, 410);
-    ctx.closePath();
+    ctx.arc(465, 174, 41, 0, 2 * Math.PI);
     ctx.fill();
-
-    // 较近青碧山脊
-    const mtGrad = ctx.createLinearGradient(0, 180, 0, 405);
-    mtGrad.addColorStop(0, "#83bcc4");
-    mtGrad.addColorStop(1, "#c8e4df");
-    ctx.fillStyle = mtGrad;
-    ctx.beginPath();
-    ctx.moveTo(0, 400);
-    ctx.lineTo(95, 290);
-    ctx.lineTo(190, 328);
-    ctx.lineTo(310, 238);
-    ctx.lineTo(405, 315);
-    ctx.lineTo(510, 208);
-    ctx.lineTo(598, 295);
-    ctx.lineTo(715, 212);
-    ctx.lineTo(835, 318);
-    ctx.lineTo(960, 248);
-    ctx.lineTo(1085, 315);
-    ctx.lineTo(W, 270);
-    ctx.lineTo(W, 415);
-    ctx.lineTo(0, 415);
-    ctx.closePath();
-    ctx.fill();
-
-    // 山脚柔雾
-    const mist = ctx.createLinearGradient(0, 295, 0, 415);
-    mist.addColorStop(0, "rgba(244, 247, 236, 0)");
-    mist.addColorStop(0.7, "rgba(245, 245, 228, 0.72)");
-    mist.addColorStop(1, "rgba(245, 241, 218, 0.96)");
-    ctx.fillStyle = mist;
-    ctx.fillRect(0, 295, W, 125);
-
+    const ridge = (path, color, base) => {
+      const wash = ctx.createLinearGradient(0, base, 0, 385);
+      wash.addColorStop(0, color);
+      wash.addColorStop(1, "#f9f2d9");
+      ctx.fillStyle = wash;
+      ctx.fill(new Path2D(path + " L1280 400 H0 Z"));
+    };
+    ridge("M0 240 Q180 100 300 215 T510 211 C570 197 578 105 621 124 S702 254 786 190 S880 100 954 202 Q1070 270 1280 120", "#92bfc4", 120);
+    ridge("M0 190 Q130 248 215 175 C290 119 315 282 408 250 S481 203 535 239 Q648 317 748 229 T894 226 Q925 254 989 172 T1120 210 L1280 248", "#65a4ae", 155);
+    ridge("M0 250 Q158 195 303 293 C375 338 405 254 475 280 S596 357 739 295 S842 245 942 295 Q1018 333 1136 241 L1280 219", "#438b8c", 245);
+    ctx.save();
+    ctx.globalAlpha = 0.65;
     // 3. 左右古塔与远景亭阁
     this.drawPagoda(ctx, 260, 372, 0.95, 4);
     this.drawPagoda(ctx, 1085, 365, 0.68, 3);
@@ -113,8 +84,18 @@ export class DojoArena {
     this.drawFoliageCluster(ctx, 1135, 375, 86, "#4e9d76", "#316e54");
     this.drawFoliageCluster(ctx, 1040, 390, 62, "#62b584", "#3b805d");
 
+    ctx.restore();
+    const haze = ctx.createLinearGradient(0, 225, 0, 392);
+    haze.addColorStop(0, "rgba(255,249,222,0)");
+    haze.addColorStop(1, "rgba(255,245,212,0.58)");
+    ctx.fillStyle = haze;
+    ctx.fillRect(0, 225, W, 167);
+
     // 4. 擂台后方木质围栏
+    ctx.save();
+    ctx.globalAlpha = 0.8;
     this.drawRailing(ctx, 385);
+    ctx.restore();
 
     // 5. 擂台主地面（暖金石砖圆台 + 2.5D 透视纹样）
     const floorGrad = ctx.createLinearGradient(0, 392, 0, H);
@@ -151,7 +132,7 @@ export class DojoArena {
     ctx.stroke();
 
     // 放射石板线
-    ctx.strokeStyle = "rgba(176, 125, 67, 0.38)";
+    ctx.strokeStyle = "rgba(176, 125, 67, 0.22)";
     ctx.lineWidth = 4;
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2;
@@ -173,6 +154,24 @@ export class DojoArena {
     ctx.lineWidth = 5;
     ctx.strokeStyle = "rgba(195, 144, 79, 0.62)";
     ctx.stroke();
+
+    // 台沿嵌铜菱纹，中心留给战斗动作。
+    ctx.save();
+    ctx.fillStyle = "rgba(163,92,35,0.42)";
+    ctx.strokeStyle = "#ffedbd";
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 32; i++) {
+      ctx.rotate(Math.PI / 16);
+      ctx.beginPath();
+      ctx.moveTo(469, 0);
+      ctx.lineTo(493, -10);
+      ctx.lineTo(532, 0);
+      ctx.lineTo(493, 10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
 
     // 中心太极风车纹
     ctx.beginPath();
@@ -204,6 +203,16 @@ export class DojoArena {
     ctx.stroke();
 
     ctx.restore();
+
+    // 左上方暖光，石台外缘压暗，朱柱向右后方投影。
+    const light = ctx.createRadialGradient(512, 476, 55, 512, 476, 705);
+    light.addColorStop(0, "rgba(255,252,213,0.45)");
+    light.addColorStop(0.56, "rgba(255,226,157,0.12)");
+    light.addColorStop(1, "rgba(103,54,43,0.35)");
+    ctx.fillStyle = light;
+    ctx.fillRect(0, 392, W, H - 392);
+    ctx.fillStyle = "rgba(99,52,36,0.16)";
+    ctx.fill(new Path2D("M0 464 L109 466 L264 720 H0 Z M1166 475 L1280 449 V720 H1265 Z"));
 
     // 6. 左右武馆前景朱红大柱与青瓦飞檐
     this.drawDojoPillar(ctx, true);

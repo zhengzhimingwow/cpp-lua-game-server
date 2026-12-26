@@ -86,3 +86,9 @@ function bindUI() {
   await engine.init();
   runReplay(SHOWCASE_REPLAY);
 })();
+
+document.getElementById("stats").addEventListener("click", ({ currentTarget }) => {
+  const pill = document.getElementById("telemetry-pill");
+  pill.hidden = !pill.hidden;
+  currentTarget.setAttribute("aria-pressed", String(!pill.hidden));
+});

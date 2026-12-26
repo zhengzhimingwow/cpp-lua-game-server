@@ -219,12 +219,24 @@ export class PenguinFighter {
     ctx.save();
     ctx.translate(this.x, this.groundY + 4);
     ctx.scale(shadowScale * this.scaleX, shadowScale);
-    ctx.fillStyle = `rgba(68, 36, 14, ${0.34 * shadowScale})`;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 74, 20, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.translate(15, 1);
+    ctx.scale(105, 26);
+    const penumbra = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    penumbra.addColorStop(0, "rgba(70,33,27,0.48)");
+    penumbra.addColorStop(1, "rgba(70,33,27,0)");
+    ctx.globalAlpha *= shadowScale;
+    ctx.fillStyle = penumbra;
+    ctx.fillRect(-1, -1, 2, 2);
     ctx.restore();
-
+    if (this.jumpY < 42) {
+      ctx.save();
+      ctx.globalAlpha *= (1 - this.jumpY / 42) * (1 - this.runWeight * 0.65);
+      ctx.fillStyle = "rgba(71,35,18,0.32)";
+      ctx.beginPath();
+      ctx.ellipse(this.x, this.groundY, 59 * Math.abs(this.scaleX), 7, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
     // 2. 企鹅本体 + 武器
     if (this.hitFlash > 0.05) {
       this.drawWithHitFlash(ctx, time);
@@ -316,7 +328,7 @@ export class PenguinFighter {
     if (holdOnBack && wDef && !isGhost) {
       this.drawAttachedWeapon(ctx, wDef, 35 + this.weaponOffsetX, 17 + this.weaponOffsetY);
     }
-    this.drawPenguinFlipper(ctx, 1);
+    this.drawPenguinFlipper(ctx, 1, holdOnBack && wDef && !isGhost);
     ctx.restore();
 
     // B. 近侧脚
@@ -331,7 +343,7 @@ export class PenguinFighter {
       if (!holdOnBack && wDef && !isGhost) {
         this.drawAttachedWeapon(ctx, wDef, -27 + this.weaponOffsetX, 24 + this.weaponOffsetY);
       }
-      this.drawPenguinFlipper(ctx, -1);
+      this.drawPenguinFlipper(ctx, -1, !holdOnBack && wDef && !isGhost);
       ctx.restore();
     };
     if (!armOverBody) drawFrontArm();
@@ -351,7 +363,7 @@ export class PenguinFighter {
     if (armOverBody) drawFrontArm();
   }
 
-  drawPenguinFlipper(ctx, dir) {
+  drawPenguinFlipper(ctx, dir, gripping) {
     ctx.save();
     ctx.fillStyle = "#060607";
     if (dir < 0) {
@@ -370,6 +382,18 @@ export class PenguinFighter {
       ctx.bezierCurveTo(12, 24, 0, 19, -8, 13);
       ctx.closePath();
       ctx.fill();
+    }
+    if (gripping) {
+      const x = (dir < 0 ? -27 : 35) + this.weaponOffsetX;
+      const y = (dir < 0 ? 24 : 17) + this.weaponOffsetY;
+      ctx.beginPath();
+      ctx.ellipse(x, y, 12, 10, -dir * 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#494149";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(x, y, 7, 3.5, 4.9);
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -397,6 +421,14 @@ export class PenguinFighter {
     }
     if (wDef.flipX) ctx.scale(-1, 1);
     ctx.drawImage(img, -pivotX, -pivotY, ww, wh);
+    // 在贴图内部叠加握柄接触暗部，随握点旋转，避免透明边缘出现黑圈。
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 8, 13, 0, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.filter = "brightness(0.62)";
+    ctx.drawImage(img, -pivotX, -pivotY, ww, wh);
+    ctx.restore();
     ctx.restore();
   }
 
