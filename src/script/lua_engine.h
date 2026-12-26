@@ -120,6 +120,7 @@ private:
     static int L_DbAuthLoad(lua_State* L);
     static int L_DbAuthCreate(lua_State* L);
     static int L_DbAuthUpdateToken(lua_State* L);
+    static int L_DbAuthUpdatePassword(lua_State* L);
     template<class Row>
     static int LoadProgressRows(lua_State* L, game::db::SqlTemplate query, const char* label);
     static int L_DbInsertArsenal(lua_State* L);
@@ -140,9 +141,12 @@ private:
     static int L_DbRankInsertPvpWin(lua_State* L);
     static int L_DbRankInsertRewards(lua_State* L);
     static int L_DbRankLoadPeriodRewards(lua_State* L);
-    static int L_DbRankEnsureGoldRow(lua_State* L);
-    static int L_DbRankClaimReward(lua_State* L);
-    static int L_DbRankVerifyClaim(lua_State* L);
+    static int L_DbMailLoad(lua_State* L);
+    static int L_DbMailInsertBatch(lua_State* L);
+    static int L_DbMailMarkRead(lua_State* L);
+    static int L_DbMailClaim(lua_State* L);
+    static int L_DbMailDelete(lua_State* L);
+    static int L_DbMailPrune(lua_State* L);
     static int L_SnapshotTables(lua_State* L);
     static int L_DbLoadRecord(lua_State* L);
     static int L_DbSaveRecord(lua_State* L);

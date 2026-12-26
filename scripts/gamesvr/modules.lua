@@ -46,7 +46,7 @@ end
 
 local rank_exports = exports("register_entry", "register_pvp_win", "register_reward",
     "submit_history", "record_pvp_win", "check_due_settlements", "flush_pending",
-    "periods", "rank_list", "rewards", "claim_reward")
+    "periods", "rank_list")
 local function valid_rank(mod)
     rank_exports(mod)
     for _, name in ipairs({EVENT.PLAYER_LOGIN, EVENT.LEVEL_CHANGE, EVENT.UPGRADE_CHOSEN,
@@ -92,8 +92,8 @@ return {
         validate = exports("new_init_rows", "on_player_load", "get", "has", "add")},
     {name = "gamesvr.player_items", player_key = PlayerModule.ITEMS,
         deps = {"common.async", "common.autosave", "config.brawl_cfg"},
-        validate = exports("on_player_load", "get", "list", "check", "grant", "spend", "exchange", "reward", "battle",
-            "is_claim_busy", "defer_release", "claim_rank_gold")},
+        validate = exports("on_player_load", "get", "list", "check", "can_grant", "grant", "spend", "exchange",
+            "reward", "battle", "is_claim_busy", "defer_release", "begin_claim", "end_claim")},
     {name = "gamesvr.player_counters", player_key = PlayerModule.COUNTERS,
         deps = {"gamesvr.player_items", "common.async", "common.autosave", "config.brawl_cfg"},
         validate = exports("on_player_load", "on_player_day", "get", "list", "check", "use")},
@@ -104,9 +104,13 @@ return {
         deps = {"common.async", "common.autosave", "config.brawl_cfg",
             "gamesvr.player_base", "gamesvr.player_fighter", "gamesvr.player_items", "gamesvr.player_behavior"},
         validate = exports("on_player_load", "list", "claim", "claim_all")},
+    {name = "gamesvr.mail", player_key = PlayerModule.MAIL,
+        deps = {"common.async", "config.brawl_cfg", "gamesvr.player_base", "gamesvr.player_items"},
+        validate = exports("on_player_load", "on_player_login", "send_batch", "send_one", "send_rank_rewards",
+            "refresh_online", "list", "read", "claim", "claim_all", "delete")},
     {name = "gamesvr.player", validate = exports("create", "load", "get", "flush", "logout", "on_day"), deps = {
         "gamesvr.player_base", "gamesvr.player_fighter", "gamesvr.player_arsenal", "gamesvr.player_items",
-        "gamesvr.player_counters", "gamesvr.player_behavior", "gamesvr.quest",
+        "gamesvr.player_counters", "gamesvr.player_behavior", "gamesvr.quest", "gamesvr.mail",
     }},
     {name = "gamesvr.brawl_engine", deps = {"config.brawl_cfg"},
         validate = exports("new_rng", "calc_stats", "roll_upgrade_options", "roll_stat_growth", "simulate")},
@@ -121,9 +125,10 @@ return {
             "gamesvr.player_items", "gamesvr.player_counters"},
         validate = valid_pvp},
     {name = "gamesvr.rank", player_key = PlayerModule.RANK,
-        deps = {"common.async", "config.brawl_cfg", "gamesvr.player_base", "gamesvr.player_fighter", "gamesvr.player_items"},
+        deps = {"common.async", "config.brawl_cfg", "gamesvr.player_base", "gamesvr.player_fighter", "gamesvr.mail"},
         validate = valid_rank},
-    {name = "gamesvr.handler", deps = {"gamesvr.auth", "gamesvr.brawl", "gamesvr.pvp", "gamesvr.rank", "gamesvr.quest"},
+    {name = "gamesvr.handler", deps = {"gamesvr.auth", "gamesvr.brawl", "gamesvr.pvp", "gamesvr.rank",
+            "gamesvr.quest", "gamesvr.mail"},
         validate = valid_handlers},
     {name = "gamesvr.monitor", deps = {"gamesvr.player"},
         validate = exports("on_start", "snapshot", "dump", "on_minute", "on_shutdown")},

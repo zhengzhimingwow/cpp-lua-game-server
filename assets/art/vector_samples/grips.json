@@ -1,0 +1,26 @@
+{
+  "ruyi_jingu_bang": {
+    "width": 384,
+    "height": 384,
+    "gripX": 192,
+    "gripY": 254
+  },
+  "fangtian_halberd": {
+    "width": 384,
+    "height": 384,
+    "gripX": 192,
+    "gripY": 330
+  },
+  "yitian_sword": {
+    "width": 384,
+    "height": 384,
+    "gripX": 192,
+    "gripY": 313
+  },
+  "ruyi_premium": {
+    "width": 384,
+    "height": 384,
+    "gripX": 192,
+    "gripY": 241
+  }
+}

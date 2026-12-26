@@ -7,6 +7,7 @@ local brawl = require("gamesvr.brawl")
 local pvp = require("gamesvr.pvp")
 local rank = require("gamesvr.rank")
 local quest = require("gamesvr.quest")
+local mail = require("gamesvr.mail")
 local items = require("gamesvr.player_items")
 local counters = require("gamesvr.player_counters")
 local behavior = require("gamesvr.player_behavior")
@@ -56,6 +57,10 @@ function M.C2S_Logout(sess, req, conn_id)
     return auth.logout(sess, req, conn_id)
 end
 
+function M.C2S_ChangePassword(sess, req, conn_id)
+    return auth.change_password(sess, req, conn_id)
+end
+
 function M.C2S_FighterInfo(sess)
     return brawl.fighter_info(sess)
 end
@@ -94,6 +99,10 @@ function M.C2S_ChooseUpgrade(sess, req, conn_id)
     return brawl.choose_upgrade(sess, req, conn_id)
 end
 
+function M.C2S_Rename(sess, req)
+    return brawl.rename(sess, req)
+end
+
 function M.C2S_PvpTargetList(sess, req)
     return pvp.target_list(sess, req)
 end
@@ -118,14 +127,6 @@ function M.C2S_RankList(sess, req)
     return rank.rank_list(sess, req)
 end
 
-function M.C2S_RankRewards(sess, req)
-    return rank.rewards(sess, req)
-end
-
-function M.C2S_ClaimRankReward(sess, req, conn_id)
-    return rank.claim_reward(sess, req, conn_id)
-end
-
 function M.C2S_QuestList(sess)
     return quest.list(sess)
 end
@@ -136,6 +137,26 @@ end
 
 function M.C2S_ClaimAllQuests(sess, req)
     return quest.claim_all(sess, req)
+end
+
+function M.C2S_MailList(sess)
+    return mail.list(sess)
+end
+
+function M.C2S_MailRead(sess, req)
+    return mail.read(sess, req)
+end
+
+function M.C2S_MailClaim(sess, req, conn_id)
+    return mail.claim(sess, req, conn_id)
+end
+
+function M.C2S_MailClaimAll(sess, req, conn_id)
+    return mail.claim_all(sess, req, conn_id)
+end
+
+function M.C2S_MailDelete(sess, req)
+    return mail.delete(sess, req)
 end
 
 function M.on_close(conn_id, reason)

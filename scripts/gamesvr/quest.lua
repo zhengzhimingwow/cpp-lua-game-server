@@ -73,7 +73,33 @@ local function player_server_id(uid, p)
     return PlayerBase.get(uid, "server_id") or (p.resident and p.resident.base and p.resident.base.server_id) or 0
 end
 
-local function eval_quest(uid, q_data, q, now)
+local function check_claimed(q_data, q, key, now)
+    local rule = cfg.BEHAVIOR_RULES[q.rule_id]
+    local record = q_data.records[q.quest_id]
+    local row = record and record.row
+    if row and row.claimed_at > 0 then
+        if rule.reset_type == ResetType.PERMANENT then
+            return true, row.claimed_at, record
+        elseif key ~= nil and row.period_id == key and (row.reset_at == 0 or row.reset_at > now) then
+            return true, row.claimed_at, record
+        end
+    end
+    return false, 0, record
+end
+
+local function is_unlocked(q_data, q, now, extra_claimed)
+    local prev_id = q.prev_quest_id or 0
+    if prev_id <= 0 then return true end
+    if extra_claimed and extra_claimed[prev_id] then return true end
+    local prev_q = cfg.QUESTS[prev_id]
+    if not prev_q then return false end
+    local prev_rule = cfg.BEHAVIOR_RULES[prev_q.rule_id]
+    local prev_key = period.current(prev_rule, now)
+    local prev_claimed = check_claimed(q_data, prev_q, prev_key, now)
+    return prev_claimed
+end
+
+local function eval_quest(uid, q_data, q, now, extra_claimed)
     local rule = cfg.BEHAVIOR_RULES[q.rule_id]
     local key, reset_at = period.current(rule, now)
     local snap = PlayerBehavior.get(uid, q.rule_id)
@@ -81,17 +107,8 @@ local function eval_quest(uid, q_data, q, now)
     local base_val = baseline_progress(uid, rule)
     if base_val > progress then progress = base_val end
 
-    local record = q_data.records[q.quest_id]
-    local row = record and record.row
-    local claimed, claimed_at = false, 0
-    if row and row.claimed_at > 0 then
-        if rule.reset_type == ResetType.PERMANENT then
-            claimed, claimed_at = true, row.claimed_at
-        elseif key ~= nil and row.period_id == key and (row.reset_at == 0 or row.reset_at > now) then
-            claimed, claimed_at = true, row.claimed_at
-        end
-    end
-
+    local claimed, claimed_at, record = check_claimed(q_data, q, key, now)
+    local unlocked = is_unlocked(q_data, q, now, extra_claimed)
     local reached = (key ~= nil) and (progress >= q.target)
     local entry = {
         quest_id = q.quest_id,
@@ -106,6 +123,9 @@ local function eval_quest(uid, q_data, q, now)
         claimed_at = claimed_at,
         reset_at = reset_at or 0,
         rewards = clone_rewards(q.rewards),
+        prev_quest_id = q.prev_quest_id or 0,
+        unlocked = unlocked,
+        jump_type = q.jump_type or "",
     }
     return entry, key, reset_at or 0, record
 end
@@ -117,11 +137,11 @@ local function build_list_payload(uid)
     q_data.now = now
 
     local quests = {}
-    local claimable_count, daily_claimable, weekly_claimable, achievement_claimable = 0, 0, 0, 0
+    local claimable_count, daily_claimable, weekly_claimable, achievement_claimable, main_claimable = 0, 0, 0, 0, 0
     for i, q in ipairs(cfg.QUEST_LIST) do
         local entry = eval_quest(uid, q_data, q, now)
         quests[i] = entry
-        if entry.reached and not entry.claimed then
+        if entry.unlocked and entry.reached and not entry.claimed then
             claimable_count = claimable_count + 1
             if q.category == QuestCategory.DAILY then
                 daily_claimable = daily_claimable + 1
@@ -129,6 +149,8 @@ local function build_list_payload(uid)
                 weekly_claimable = weekly_claimable + 1
             elseif q.category == QuestCategory.ACHIEVEMENT then
                 achievement_claimable = achievement_claimable + 1
+            elseif q.category == QuestCategory.MAIN then
+                main_claimable = main_claimable + 1
             end
         end
     end
@@ -138,6 +160,7 @@ local function build_list_payload(uid)
         daily_claimable = daily_claimable,
         weekly_claimable = weekly_claimable,
         achievement_claimable = achievement_claimable,
+        main_claimable = main_claimable,
         server_time = now,
     }
 end
@@ -213,6 +236,7 @@ function M.claim(sess, req)
 
     local entry, key, reset_at = eval_quest(uid, q_data, q, now)
     if entry.claimed then return cpp.ErrorCode.ERROR_QUEST_ALREADY_CLAIMED end
+    if not entry.unlocked then return cpp.ErrorCode.ERROR_QUEST_LOCKED end
     if not entry.reached then return cpp.ErrorCode.ERROR_QUEST_NOT_REACHED end
 
     local ok, granted = PlayerItems.grant(uid, q.rewards, ItemReason.QUEST)
@@ -240,7 +264,7 @@ function M.claim_all(sess, req)
     if PlayerItems.is_claim_busy(uid) then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
 
     local category = req and req.category or 0
-    if math.type(category) ~= "integer" or category < 0 or category > QuestCategory.ACHIEVEMENT then
+    if math.type(category) ~= "integer" or category < 0 or category > QuestCategory.MAIN then
         return cpp.ErrorCode.ERROR_INVALID_ARGUMENT
     end
 
@@ -250,11 +274,13 @@ function M.claim_all(sess, req)
 
     local candidates = {}
     local combined_rewards = {}
+    local planned_claimed = {}
     for _, q in ipairs(cfg.QUEST_LIST) do
         if category == 0 or q.category == category then
-            local entry, key, reset_at = eval_quest(uid, q_data, q, now)
-            if entry.reached and not entry.claimed then
+            local entry, key, reset_at = eval_quest(uid, q_data, q, now, planned_claimed)
+            if entry.unlocked and entry.reached and not entry.claimed then
                 candidates[#candidates + 1] = { quest = q, key = key, reset_at = reset_at }
+                planned_claimed[q.quest_id] = true
                 for _, r in ipairs(q.rewards) do
                     combined_rewards[#combined_rewards + 1] = { item_id = r.item_id, quantity = r.quantity }
                 end
@@ -273,15 +299,17 @@ function M.claim_all(sess, req)
             claimed_ids[#claimed_ids + 1] = c.quest.quest_id
         end
     elseif granted == "limit" then
-        -- 若总和触及单个物品上限，则按顺序逐条发放仍可容纳的任务，未领的保留待领状态。
+        -- 若总和触及单个物品上限，则按顺序逐条发放仍可容纳且前置已满足的任务，未领的保留待领状态。
         for _, c in ipairs(candidates) do
-            local sub_ok, sub_granted = PlayerItems.grant(uid, c.quest.rewards, ItemReason.QUEST)
-            if sub_ok then
-                assert(mark_claimed(p, q_data, c.quest.quest_id, c.key, c.reset_at, now))
-                claimed_ids[#claimed_ids + 1] = c.quest.quest_id
-                total_granted = merge_granted(total_granted, sub_granted)
-            elseif sub_granted ~= "limit" then
-                return map_grant_error(sub_granted)
+            if is_unlocked(q_data, c.quest, now) then
+                local sub_ok, sub_granted = PlayerItems.grant(uid, c.quest.rewards, ItemReason.QUEST)
+                if sub_ok then
+                    assert(mark_claimed(p, q_data, c.quest.quest_id, c.key, c.reset_at, now))
+                    claimed_ids[#claimed_ids + 1] = c.quest.quest_id
+                    total_granted = merge_granted(total_granted, sub_granted)
+                elseif sub_granted ~= "limit" then
+                    return map_grant_error(sub_granted)
+                end
             end
         end
         if #claimed_ids == 0 then return cpp.ErrorCode.ERROR_QUEST_ITEM_LIMIT end
@@ -301,6 +329,7 @@ function M.claim_all(sess, req)
         daily_claimable = summary.daily_claimable,
         weekly_claimable = summary.weekly_claimable,
         achievement_claimable = summary.achievement_claimable,
+        main_claimable = summary.main_claimable,
         server_time = summary.server_time,
     }
 end

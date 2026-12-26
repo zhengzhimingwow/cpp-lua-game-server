@@ -23,6 +23,7 @@
 *.key
 
 # Tool caches and OS metadata
+node_modules/
 __pycache__/
 *.py[cod]
 .cache/

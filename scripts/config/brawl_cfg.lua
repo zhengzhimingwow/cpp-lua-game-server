@@ -19,12 +19,12 @@ M.BehaviorType = Enum.readonly("BehaviorType", function() return root.ENUMS.Beha
 M.RankBoardID = Enum.readonly("RankBoardID", function() return root.ENUMS.RankBoardID end)
 
 local CONST = {
-    TUANTUAN_ID = 7, -- 创角、关卡和陪练统一使用小象团团
+    TUANTUAN_ID = 7, -- 创角、关卡和陪练统一使用红巾企鹅
     MAX_LEVEL = 30,
     STAMINA_MAX = 100,
     STAMINA_RECOVER_SEC = 360, -- 每 6 分钟回复 1 点
     PVE_STAMINA_COST = 10,
-    INIT_WEAPON_ID = 1001,     -- 创角赠送：卷起来的招聘传单
+    INIT_WEAPON_ID = 1006,     -- 创角赠送：开山金锤
     MAX_BATTLE_ROUNDS = 30,
     PICK_OPTIONS = 3,          -- 升级盲盒三选一
     FORCE_PICK_BEFORE_BATTLE = true, -- 强制先选完升级盲盒才能开启下一局
@@ -32,10 +32,10 @@ local CONST = {
 
 -- 池空保底属性强化 ID（复用三选一协议）
 local FALLBACK_BOOSTS = {
-    [9001] = { id = 9001, name = "肌肉突击训练", field = "base_str", delta = 4 },
-    [9002] = { id = 9002, name = "早高峰闪避课", field = "base_agi", delta = 4 },
-    [9003] = { id = 9003, name = "百米抢座冲刺", field = "base_spd", delta = 4 },
-    [9004] = { id = 9004, name = "疯狂贴秋膘",   field = "base_hp_max", delta = 35 },
+    [9001] = { id = 9001, name = "铁臂苦练", field = "base_str", delta = 4 },
+    [9002] = { id = 9002, name = "轻功身法", field = "base_agi", delta = 4 },
+    [9003] = { id = 9003, name = "疾风步法", field = "base_spd", delta = 4 },
+    [9004] = { id = 9004, name = "铁布衫功", field = "base_hp_max", delta = 35 },
 }
 
 local INT_MAX = 2147483647
@@ -562,15 +562,21 @@ local quest_reset_by_category = {
     [QuestCategory.DAILY] = ResetType.DAILY,
     [QuestCategory.WEEKLY] = ResetType.WEEKLY,
     [QuestCategory.ACHIEVEMENT] = ResetType.PERMANENT,
+    [QuestCategory.MAIN] = ResetType.PERMANENT,
 }
 
 local function quest_config(raw, active, rules, rewards, items)
     local previous = active.QUESTS
     local quests = index(raw, "s_quest", "quest_id", 1, INT_MAX, function(row, path)
-        local cat = integer(row, path, "category", QuestCategory.DAILY, QuestCategory.ACHIEVEMENT)
+        local cat = integer(row, path, "category", QuestCategory.DAILY, QuestCategory.MAIN)
         integer(row, path, "sort_order", 0)
+        integer(row, path, "prev_quest_id", 0, INT_MAX)
         text(row, path, "title", 48)
         text(row, path, "desc_text", 128)
+        local jump = text(row, path, "jump_type", 24, true)
+        if jump ~= "" and not jump:match("^[a-z][a-z0-9_]*$") then
+            error(path .. " invalid jump_type " .. jump, 0)
+        end
         local rule_id = integer(row, path, "rule_id", 1)
         local rule = rules[rule_id]
         if not rule then error(path .. " unknown behavior rule " .. rule_id, 0) end
@@ -598,6 +604,27 @@ local function quest_config(raw, active, rules, rewards, items)
             }
         end
     end)
+    -- 校验前置任务链路（同分类、已启用且无环）
+    for qid, q in pairs(quests) do
+        local path = ("s_quest[%d]"):format(qid)
+        if q.prev_quest_id > 0 then
+            local prev = quests[q.prev_quest_id]
+            if not prev then error(path .. " unknown prev_quest_id " .. q.prev_quest_id, 0) end
+            if prev.category ~= q.category then
+                error(path .. " prev_quest_id category mismatch", 0)
+            end
+            if q.enabled == 1 and prev.enabled ~= 1 then
+                error(path .. " references disabled prev_quest_id " .. q.prev_quest_id, 0)
+            end
+            local seen = { [qid] = true }
+            local cur = prev
+            while cur do
+                if seen[cur.quest_id] then error(path .. " cyclic prev_quest_id", 0) end
+                seen[cur.quest_id] = true
+                cur = cur.prev_quest_id > 0 and quests[cur.prev_quest_id] or nil
+            end
+        end
+    end
     keep_published_ids(previous, quests, "s_quest")
     local quest_list = {}
     for _, q in pairs(quests) do
@@ -620,9 +647,6 @@ local function publish(target, raw)
     require_ids(species, "s_species", CONST.TUANTUAN_ID)
     require_ids(levels, "s_level_exp", 1, CONST.MAX_LEVEL)
     require_ids(weapons, "s_weapon", CONST.INIT_WEAPON_ID)
-    require_ids(weapons, "s_weapon", 1004)
-    require_ids(skills, "s_skill", 2003)
-    require_ids(skills, "s_skill", 2005)
     local active = root
     keep_published_ids(active.WEAPONS, weapons, "s_weapon")
     keep_published_ids(active.SKILLS, skills, "s_skill")

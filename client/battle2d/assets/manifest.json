@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "characters": {
+    "char_penguin_red": {
+      "file": "char_penguin_red_body.webp",
+      "avatar": "avatar_penguin_red.webp",
+      "width": 384,
+      "height": 346,
+      "bytes": 10812,
+      "scarf": "red"
+    },
+    "char_penguin_blue": {
+      "file": "char_penguin_blue_body.webp",
+      "avatar": "avatar_penguin_blue.webp",
+      "width": 384,
+      "height": 346,
+      "bytes": 11092,
+      "scarf": "blue"
+    },
+    "char_penguin_gold": {
+      "file": "char_penguin_gold_body.webp",
+      "avatar": "avatar_penguin_gold.webp",
+      "width": 384,
+      "height": 346,
+      "bytes": 11264,
+      "scarf": "gold"
+    }
+  },
+  "weapons": {
+    "1006": {
+      "weapon_id": 1006,
+      "file": "wpn_1006_kaishan_hammer.webp",
+      "name": "开山金锤",
+      "skill_name": "重锤撼地",
+      "motion": "slam",
+      "width": 384,
+      "height": 361,
+      "bytes": 13446,
+      "gripX": 0.779,
+      "gripY": 0.857,
+      "scale": 0.58,
+      "flipX": false,
+      "idleAngle": 0.04,
+      "handAttach": "front"
+    },
+    "1008": {
+      "weapon_id": 1008,
+      "file": "wpn_1008_jinyue_sickle.webp",
+      "name": "金月弯镰",
+      "skill_name": "弯镰连斩",
+      "motion": "slash",
+      "width": 383,
+      "height": 384,
+      "bytes": 19616,
+      "gripX": 0.1876,
+      "gripY": 0.8682,
+      "scale": 0.5,
+      "flipX": true,
+      "idleAngle": 0.06,
+      "handAttach": "front"
+    }
+  }
+}

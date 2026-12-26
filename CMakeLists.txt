@@ -87,7 +87,7 @@ endif()
 # ============================================================================
 set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 function(generate_db_rows input output)
-    set(generator "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_tables.py")
+    set(generator "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen/generate_tables.py")
     set(ddl "${CMAKE_CURRENT_SOURCE_DIR}/${input}")
     add_custom_command(
         OUTPUT "${GENERATED_DIR}/db/${output}"
@@ -97,19 +97,19 @@ function(generate_db_rows input output)
         VERBATIM)
 endfunction()
 generate_db_rows(sql/init.sql tables.gen.h --registry)
-generate_db_rows(tests/autosave_fixture.sql test_tables.gen.h)
+generate_db_rows(tests/fixtures/autosave_fixture.sql test_tables.gen.h)
 add_custom_command(
     OUTPUT "${GENERATED_DIR}/db/config_seed.gen.h"
-    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_config_seed.py"
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/codegen/generate_config_seed.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/sql/init.sql" "${CMAKE_CURRENT_SOURCE_DIR}/sql/cfg_seed.sql"
             "${GENERATED_DIR}/db/config_seed.gen.h"
-    DEPENDS tools/generate_config_seed.py tools/generate_tables.py sql/init.sql sql/cfg_seed.sql
+    DEPENDS tools/codegen/generate_config_seed.py tools/codegen/generate_tables.py sql/init.sql sql/cfg_seed.sql
     COMMENT "Generating offline configuration from cfg_seed.sql"
     VERBATIM)
 
 # 编辑器和部署目录共用已签入的 Lua 枚举，clean 不删除源目录文件。
 add_custom_target(lua_enums
-    COMMAND "${Python3_EXECUTABLE}" -B tools/generate_config_seed.py sql/init.sql sql/cfg_seed.sql
+    COMMAND "${Python3_EXECUTABLE}" -B tools/codegen/generate_config_seed.py sql/init.sql sql/cfg_seed.sql
             scripts/config/enum_seed.lua --lua-enums
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     VERBATIM)
@@ -194,59 +194,59 @@ endif()
 # ============================================================================
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(test_mysql_conn tests/test_mysql_conn.cpp)
+    add_executable(test_mysql_conn tests/cpp/test_mysql_conn.cpp)
     target_link_libraries(test_mysql_conn PRIVATE game_base)
 
-    add_executable(test_db_proxy tests/test_db_proxy.cpp)
+    add_executable(test_db_proxy tests/cpp/test_db_proxy.cpp)
     target_link_libraries(test_db_proxy PRIVATE game_base)
-    target_compile_definitions(test_db_proxy PRIVATE TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    target_compile_definitions(test_db_proxy PRIVATE TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/lua")
 
-    add_executable(test_persistence tests/test_persistence.cpp "${GENERATED_DIR}/db/test_tables.gen.h")
+    add_executable(test_persistence tests/cpp/test_persistence.cpp "${GENERATED_DIR}/db/test_tables.gen.h")
     target_link_libraries(test_persistence PRIVATE game_base)
     target_compile_definitions(test_persistence PRIVATE
         SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
-        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/lua")
 
-    add_executable(test_config_table tests/test_config_table.cpp)
+    add_executable(test_config_table tests/cpp/test_config_table.cpp)
     target_link_libraries(test_config_table PRIVATE game_base)
     add_test(NAME config_table COMMAND test_config_table)
 
-    add_executable(test_rank_index tests/test_rank_index.cpp)
+    add_executable(test_rank_index tests/cpp/test_rank_index.cpp)
     target_link_libraries(test_rank_index PRIVATE game_base)
     add_test(NAME rank_index COMMAND test_rank_index)
     add_test(NAME generate_tables
-        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_generate_tables.py")
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_generate_tables.py")
     option(GAME_TEST_MYSQL_CONFIG "Run configuration integration tests with a temporary local mysqld" OFF)
     if(GAME_TEST_MYSQL_CONFIG)
         add_test(NAME game_config
-            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_game_config.py"
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_game_config.py"
                     "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
         set_tests_properties(game_config PROPERTIES TIMEOUT 120)
         add_test(NAME rank_e2e
-            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rank_e2e.py"
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_rank_e2e.py"
                     "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
         set_tests_properties(rank_e2e PROPERTIES TIMEOUT 120)
         add_test(NAME quest_e2e
-            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_quest_e2e.py"
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_quest_e2e.py"
                     "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
         set_tests_properties(quest_e2e PROPERTIES TIMEOUT 120)
         add_test(NAME auth_e2e
-            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_auth_e2e.py"
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_auth_e2e.py"
                     "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
         set_tests_properties(auth_e2e PROPERTIES TIMEOUT 120)
     endif()
-    add_executable(test_async tests/test_async.cpp)
+    add_executable(test_async tests/cpp/test_async.cpp)
     target_link_libraries(test_async PRIVATE game_base)
     target_compile_definitions(test_async PRIVATE
         SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
-        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/lua")
     add_test(NAME lua_async COMMAND test_async)
 
-    add_executable(test_module_manager tests/test_module_manager.cpp)
+    add_executable(test_module_manager tests/cpp/test_module_manager.cpp)
     target_link_libraries(test_module_manager PRIVATE game_base)
     target_compile_definitions(test_module_manager PRIVATE
         SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
-        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/lua")
     add_test(NAME module_manager COMMAND test_module_manager)
     add_test(NAME lua_event COMMAND test_module_manager --events)
     add_test(NAME player_modules COMMAND test_module_manager --players)
@@ -258,28 +258,28 @@ if(BUILD_TESTING)
     add_test(NAME auth_system COMMAND test_module_manager --auth)
     add_test(NAME monitor COMMAND test_module_manager --monitor)
     add_test(NAME module_lifecycle
-        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_module_lifecycle.py"
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_module_lifecycle.py"
                 "$<TARGET_FILE:game_server>")
     set_tests_properties(module_lifecycle PROPERTIES TIMEOUT 25)
     add_test(NAME lua_hot_reload
-        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hot_reload.py"
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_hot_reload.py"
                 "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
     set_tests_properties(lua_hot_reload PROPERTIES TIMEOUT 30)
 
-    add_executable(test_brawl tests/test_brawl.cpp)
+    add_executable(test_brawl tests/cpp/test_brawl.cpp)
     target_link_libraries(test_brawl PRIVATE game_base)
     target_compile_definitions(test_brawl PRIVATE
         SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/scripts"
-        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        TEST_SCRIPT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/lua")
     add_test(NAME brawl_m1 COMMAND test_brawl)
 
-    generate_proto_library(test_proto "${CMAKE_CURRENT_SOURCE_DIR}/tests" ""
-                           "${CMAKE_CURRENT_SOURCE_DIR}/tests/lua_protobuf_fixture.proto")
-    add_executable(test_lua_protobuf tests/test_lua_protobuf.cpp)
+    generate_proto_library(test_proto "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures" ""
+                           "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/lua_protobuf_fixture.proto")
+    add_executable(test_lua_protobuf tests/cpp/test_lua_protobuf.cpp)
     target_link_libraries(test_lua_protobuf PRIVATE game_base test_proto)
     add_test(NAME lua_protobuf COMMAND test_lua_protobuf)
     add_test(NAME client_protocol
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_client_protocol.py"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/test_client_protocol.py"
                 "$<TARGET_FILE:game_server>" "$<TARGET_FILE:protobuf::protoc>")
     set_tests_properties(client_protocol PROPERTIES TIMEOUT 30)
 endif()

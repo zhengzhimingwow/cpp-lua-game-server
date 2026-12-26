@@ -31,10 +31,9 @@ local TARGET_LIST_SIZE = 6
 local RECORD_LIST_LIMIT = 30
 
 local BOT_NAMES = {
-    "外卖盒守护者", "空调房钉子户", "香蕉搬运工", "天台晒太阳",
-    "工位摸鱼王", "茶水间情报员", "深夜跑酷高手", "早高峰挤门侠",
-    "公园领舞员", "广场音响霸主", "小区巡逻员", "便利店常客",
-    "草地追星小象", "捉迷藏冠军团团",
+    "擂台扫地鹅", "铁锤小师弟", "弯镰游侠鹅", "南山习武鹅",
+    "东篱挑水鹅", "青瓦看门鹅", "晨练打拳鹅", "武馆记名鹅",
+    "金锤陪练鹅", "月影快刀鹅", "红巾热身鹅", "蓝巾切磋鹅",
 }
 
 local function parse_csv_ints(csv)
@@ -158,6 +157,7 @@ end
 M.events = {
     [EVENT.PLAYER_LOGIN] = function(uid, _, now) publish_snapshot(uid, now) end,
     [EVENT.LEVEL_CHANGE] = function(uid, _, _, now) publish_snapshot(uid, now) end,
+    [EVENT.NAME_CHANGED] = function(uid, _, _, now) publish_snapshot(uid, now) end,
     [EVENT.UPGRADE_CHOSEN] = function(uid, _, now) publish_snapshot(uid, now) end,
 }
 
@@ -193,12 +193,14 @@ function M.build_bot_spec(bot_seed, ref_level)
         end
     end
     local skills = {}
-    local extra_s = math.min(3, lv // 2)
-    for _ = 1, extra_s do
-        local pick = skill_keys[rng:range(1, #skill_keys)]
-        if not owned[pick] then
-            owned[pick] = true
-            skills[#skills + 1] = pick
+    if #skill_keys > 0 then
+        local extra_s = math.min(3, lv // 2)
+        for _ = 1, extra_s do
+            local pick = skill_keys[rng:range(1, #skill_keys)]
+            if not owned[pick] then
+                owned[pick] = true
+                skills[#skills + 1] = pick
+            end
         end
     end
 

@@ -1,0 +1,11 @@
+{
+  "name": "penguin-brawl-web-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test_web_e2e.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0"
+  }
+}

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>企鹅大乐斗 · 经典 2D 战报演出原型</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23111'/%3E%3Cpath d='M12 38 Q32 48 52 38 L52 46 Q32 56 12 46Z' fill='%23ef3626'/%3E%3Cpolygon points='24,32 40,32 32,40' fill='%23f5a623'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="shell">
+    <div class="stage-frame">
+      <canvas id="battle-canvas" width="1280" height="720"></canvas>
+
+      <!-- 实时战报同步字幕条 -->
+      <div class="battle-ticker" id="battle-ticker">正在加载企鹅 2D 美术图集…</div>
+
+      <!-- 资源占有与性能实测悬浮胶囊 -->
+      <div class="telemetry-pill" id="telemetry-pill">
+        <span class="dot"></span>
+        <span id="telemetry-text">加载图集中…</span>
+      </div>
+
+      <!-- 底部紧凑演示控制条 -->
+      <div class="dock" id="control-dock">
+        <div class="dock-group">
+          <button class="btn btn-gold" data-mode="showcase">▶ 双武器招牌演示</button>
+          <button class="btn btn-emerald" data-mode="full" title="完整双武器标准 BattleReplay：覆盖开山金锤/金月弯镰 + 闪避/暴击/连击/反击/KO">
+            ⚔️ 完整对战演示
+          </button>
+          <button class="btn btn-warm" data-mode="hammer">🔨 开山金锤</button>
+          <button class="btn btn-cyan" data-mode="sickle">🌙 金月弯镰</button>
+        </div>
+
+        <div class="dock-sep"></div>
+
+        <div class="dock-group">
+          <button class="btn btn-pill active" data-rival="char_penguin_blue">蓝巾对手</button>
+          <button class="btn btn-pill" data-rival="char_penguin_gold">金巾擂主</button>
+        </div>
+
+        <div class="dock-sep"></div>
+
+        <div class="dock-group">
+          <button class="btn btn-mini" data-speed="0.5">0.5x</button>
+          <button class="btn btn-mini active" data-speed="1">1x</button>
+          <button class="btn btn-mini" data-speed="1.5">1.5x</button>
+          <button class="btn btn-mini" data-speed="2">2x</button>
+          <button class="btn btn-mini" id="btn-skip" title="跳过并直接同步最终血量">⏭</button>
+          <button class="btn btn-mini" id="btn-mute" title="开关音效">🔊</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>

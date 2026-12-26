@@ -219,6 +219,15 @@ message S2C_ChooseUpgrade {
   FighterProfile profile = 2;     // 领悟并重算属性后的最新角色状态（若还有剩余次数会自动带出下一组三选一）
 }
 
+// 角色改名
+message C2S_Rename {
+  string name = 1;                // 新角色昵称（1~64 字节有效 UTF-8，无控制字符）
+}
+
+message S2C_Rename {
+  FighterProfile profile = 1;     // 改名后的最新角色状态
+}
+
 // ==================== M2：异步 PvP、战报与复仇 ====================
 
 message PvpTarget {

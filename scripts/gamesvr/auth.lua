@@ -191,6 +191,7 @@ local function complete_login(conn_id, sess, req_msg_id, reply_name, audit_actio
                               server_id, account, create_name, token, expire_at)
     cpp.prepare_ids(server_id, "battle")
     cpp.prepare_ids(server_id, "record")
+    cpp.prepare_ids(server_id, "mail")
 
     local uid = PlayerBase.find_by_account(server_id, account)
     local is_new = false
@@ -472,6 +473,78 @@ function M.logout(sess, req, conn_id)
         string.format("account=%s revoke=false peer=%s", tostring(account or ""), tostring(sess.peer or "")))
     player.logout(conn_id, "client_logout", true)
     return "S2C_Logout", { server_time = cpp.now_sec() }
+end
+
+-- 2010 / 2011：已登录玩家修改密码（校验原密码，成功后重算盐值哈希并轮换会话令牌）
+function M.change_password(sess, req, conn_id)
+    local uid = sess.user_id
+    if not uid then return cpp.ErrorCode.ERROR_NOT_LOGGED_IN end
+    if sess.loading or sess.logging_out or sess.auth_pending then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+    if not cpp.db_enabled then return cpp.ErrorCode.ERROR_DB_DISABLED end
+
+    local old_password = req.old_password
+    local new_password = req.new_password
+    if not valid_password(new_password) then return cpp.ErrorCode.ERROR_INVALID_PASSWORD end
+    if not valid_password(old_password) then return cpp.ErrorCode.ERROR_WRONG_OLD_PASSWORD end
+
+    local account = sess.account or PlayerBase.get(uid, "account")
+    if type(account) ~= "string" or #account == 0 then return cpp.ErrorCode.ERROR_INTERNAL end
+    local server_id = PlayerBase.get(uid, "server_id") or 0
+
+    local st = auth_state()
+    if st.pending_accounts[account] then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+
+    local started = async.run(conn_id, function()
+        st.pending_accounts[account] = conn_id
+        sess.auth_pending = account
+        local _guard <close> = setmetatable({ account = account, conn_id = conn_id, sess = sess }, auth_guard_mt)
+
+        local ok, row = async.await(function(done)
+            return cpp.db_auth_load(account, done)
+        end)
+        if not ok or not row then
+            send_error(conn_id, cpp.MessageId.C2S_ChangePassword,
+                ok and cpp.ErrorCode.ERROR_WRONG_OLD_PASSWORD or cpp.ErrorCode.ERROR_INTERNAL)
+            return
+        end
+        if row.status ~= 0 then
+            send_error(conn_id, cpp.MessageId.C2S_ChangePassword, cpp.ErrorCode.ERROR_ACCOUNT_BANNED)
+            return
+        end
+        if not cpp.auth_verify_password(old_password, row.password_salt, row.password_hash) then
+            send_error(conn_id, cpp.MessageId.C2S_ChangePassword, cpp.ErrorCode.ERROR_WRONG_OLD_PASSWORD)
+            return
+        end
+
+        local salt, hash = cpp.auth_hash_password(new_password)
+        local token, token_hash = cpp.auth_new_token()
+        if not salt or not hash or not token or not token_hash then
+            send_error(conn_id, cpp.MessageId.C2S_ChangePassword, cpp.ErrorCode.ERROR_INTERNAL)
+            return
+        end
+
+        local now = cpp.now_sec()
+        local expire_at = now + TOKEN_TTL_SEC
+        local ok_upd = async.await(function(done)
+            return cpp.db_auth_update_password(account, salt, hash, token_hash, expire_at, done)
+        end)
+        if not ok_upd then
+            send_error(conn_id, cpp.MessageId.C2S_ChangePassword, cpp.ErrorCode.ERROR_INTERNAL)
+            return
+        end
+        if G.State.sessions[conn_id] ~= sess or sess.closing or sess.user_id ~= uid then
+            return
+        end
+
+        cpp.log_audit(server_id, uid, "auth_change_password",
+            string.format("account=%s peer=%s", account, tostring(sess.peer or "")))
+        cpp.send_proto(conn_id, "S2C_ChangePassword", {
+            session_token = token,
+            token_expire_at = expire_at,
+        })
+    end)
+
+    return started and cpp.ErrorCode.ERROR_OK or cpp.ErrorCode.ERROR_INTERNAL
 end
 
 return M

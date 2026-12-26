@@ -1,0 +1,326 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 25%, #231914 0%, #100b09 75%);
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  color: #fff6e5;
+}
+
+.shell {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+.stage-frame {
+  position: relative;
+  width: min(100vw - 24px, calc((100vh - 24px) * 16 / 9));
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.7),
+    0 0 0 2px rgba(242, 198, 108, 0.45),
+    0 0 0 5px rgba(48, 22, 14, 0.85);
+  background: #d8eef0;
+}
+
+#battle-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.battle-ticker {
+  position: absolute;
+  left: 14px;
+  bottom: 66px;
+  max-width: 62%;
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: rgba(20, 14, 12, 0.76);
+  border: 1px solid rgba(255, 214, 128, 0.35);
+  backdrop-filter: blur(6px);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #fff4d8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+.telemetry-pill {
+  position: absolute;
+  right: 14px;
+  bottom: 66px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(20, 14, 12, 0.74);
+  border: 1px solid rgba(255, 214, 128, 0.35);
+  backdrop-filter: blur(6px);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: #ffecc4;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+.telemetry-pill .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #48e59b;
+  box-shadow: 0 0 8px #48e59b;
+}
+
+/* 15 武器与 4 技能试招抽屉 */
+.arsenal-drawer {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) scale(0.95);
+  width: min(860px, calc(100% - 40px));
+  max-height: calc(100% - 136px);
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(24, 15, 11, 0.94);
+  border: 2px solid rgba(245, 200, 105, 0.65);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  z-index: 20;
+}
+
+.arsenal-drawer.open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.arsenal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 14px;
+  font-weight: 800;
+  color: #ffe399;
+}
+
+.arsenal-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.arsenal-card {
+  appearance: none;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1.5px solid rgba(255, 224, 160, 0.22);
+  color: #fff6e2;
+  cursor: pointer;
+  transition: transform 0.08s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.arsenal-card.real {
+  background: linear-gradient(180deg, rgba(255, 198, 76, 0.18), rgba(215, 118, 22, 0.14));
+  border-color: rgba(255, 214, 102, 0.68);
+}
+
+.arsenal-card:hover {
+  border-color: #ffe285;
+  background: rgba(255, 210, 110, 0.18);
+  transform: translateY(-1px);
+}
+
+.ac-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+
+.ac-name {
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.ac-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #d8cdb8;
+  flex-shrink: 0;
+}
+
+.ac-badge.badge-gold {
+  background: #f5b429;
+  color: #2e1305;
+}
+
+.ac-sub {
+  font-size: 11px;
+  color: #d8c6a6;
+  line-height: 1.3;
+}
+
+.dock {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(35, 22, 16, 0.88), rgba(18, 11, 9, 0.92));
+  border: 1.5px solid rgba(245, 200, 105, 0.55);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 240, 200, 0.16);
+  backdrop-filter: blur(8px);
+  max-width: calc(100% - 20px);
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+
+.dock-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.dock-sep {
+  width: 1px;
+  height: 22px;
+  background: rgba(255, 215, 130, 0.25);
+  flex-shrink: 0;
+}
+
+.btn {
+  appearance: none;
+  border: 1.5px solid transparent;
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.08s ease, filter 0.12s ease;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
+.btn:hover {
+  filter: brightness(1.12);
+}
+
+.btn:active {
+  transform: translateY(1px) scale(0.97);
+}
+
+.btn-gold {
+  background: linear-gradient(180deg, #ffb938 0%, #e06d14 100%);
+  border-color: #ffe391;
+  box-shadow: 0 3px 10px rgba(238, 122, 20, 0.4);
+}
+
+.btn-warm {
+  background: linear-gradient(180deg, #df6030 0%, #a53118 100%);
+  border-color: #ffad82;
+}
+
+.btn-cyan {
+  background: linear-gradient(180deg, #279fc2 0%, #176287 100%);
+  border-color: #8ee7ff;
+}
+
+.btn-emerald {
+  background: linear-gradient(180deg, #32a866 0%, #1d7042 100%);
+  border-color: #8bf0b3;
+}
+
+.btn-dark {
+  background: linear-gradient(180deg, #6b4938 0%, #442b20 100%);
+  border-color: #c29577;
+}
+
+.btn-pill {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 224, 160, 0.28);
+  color: #e6d5b8;
+  padding: 5px 9px;
+  font-size: 11.5px;
+}
+
+.btn-pill.active {
+  background: linear-gradient(180deg, rgba(255, 198, 76, 0.32), rgba(215, 118, 22, 0.35));
+  border-color: #ffd36e;
+  color: #fff6dc;
+}
+
+.btn-mini {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 224, 160, 0.25);
+  color: #eddcc0;
+  padding: 5px 7px;
+  font-size: 11.5px;
+  min-width: 30px;
+}
+
+.btn-mini.active {
+  background: #f0a82e;
+  border-color: #ffe699;
+  color: #2c1406;
+  text-shadow: none;
+}
+
+@media (max-width: 960px) {
+  .arsenal-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .dock {
+    bottom: 6px;
+    padding: 5px 8px;
+    gap: 5px;
+  }
+  .btn {
+    padding: 5px 7px;
+    font-size: 11px;
+  }
+  .battle-ticker,
+  .telemetry-pill {
+    bottom: 52px;
+    font-size: 10.5px;
+  }
+}

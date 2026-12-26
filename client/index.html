@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <link rel="icon" href="./battle2d/assets/avatar_penguin_red.webp" />
+  <title>企鹅大乐斗</title>
+  <link rel="stylesheet" href="./styles/base.css" />
+  <link rel="stylesheet" href="./styles/panels.css" />
+  <link rel="stylesheet" href="./styles/stage.css" />
+</head>
+<body>
+  <div id="cabinet" data-logged-in="false" data-mode="standby" data-drawer="none">
+    <!-- ==================== 全屏沉浸式主世界：100% 经典 2D 武馆擂台 ==================== -->
+    <main id="world-stage" class="world-stage" aria-label="武馆擂台主场景与实时战斗区">
+      <!-- 100% 全屏 2D 武馆主舞台：待机与实战无缝原位演出，打开功能子窗时战斗仍在背景实时推进 -->
+      <div id="battle-stage" class="battle-stage">
+        <canvas id="stage-canvas-2d" class="stage-canvas-2d" width="1280" height="720"></canvas>
+
+        <!-- 待机态：双企鹅点击打招呼互动热区 -->
+        <div id="arena-standby" class="arena-standby">
+          <div class="standby-actors">
+            <button type="button" class="companion-btn companion-art" title="红巾企鹅" aria-label="和红巾企鹅打招呼"></button>
+            <button type="button" class="companion-btn companion-rival" title="蓝巾企鹅" aria-label="和蓝巾企鹅打招呼"></button>
+          </div>
+        </div>
+
+        <!-- 战斗态：悬浮在天空的双血条与回合徽章 -->
+        <div id="battle-hud" class="hud-row hidden">
+          <div class="hud-side left">
+            <div class="hud-avatar hero"><img id="hud-avatar-left" src="./battle2d/assets/avatar_penguin_red.webp" alt="" /></div>
+            <div class="hud-meter">
+              <div class="hud-name"><span id="name-left"></span><span id="hp-txt-left"></span></div>
+              <div class="hp-outer"><div id="hp-trail-left" class="hp-trail"></div><div id="hp-bar-left" class="hp-bar"></div></div>
+            </div>
+          </div>
+
+          <div class="hud-center">
+            <div class="vs-badge">VS</div>
+            <span id="round-tag" class="round-tag">准备开打</span>
+          </div>
+
+          <div class="hud-side right">
+            <div class="hud-meter">
+              <div class="hud-name"><span id="name-right"></span><span id="hp-txt-right"></span></div>
+              <div class="hp-outer"><div id="hp-trail-right" class="hp-trail"></div><div id="hp-bar-right" class="hp-bar"></div></div>
+            </div>
+            <div class="hud-avatar rival"><img id="hud-avatar-right" src="./battle2d/assets/avatar_penguin_blue.webp" alt="" /></div>
+          </div>
+        </div>
+
+        <!-- 战斗态：精简悬浮控制（倍速 / 战报抽屉 / 跳过） -->
+        <div id="battle-controls" class="battle-controls hidden" aria-label="战斗播放控制">
+          <button id="btn-speed" class="ctrl-pill" type="button">1x</button>
+          <button id="btn-log" class="ctrl-pill" type="button" aria-pressed="false">战报</button>
+          <button id="btn-skip" class="ctrl-pill accent" type="button">跳过</button>
+        </div>
+
+        <div id="stage-banner" class="stage-banner"></div>
+
+        <!-- 战斗态：可折叠文字战报抽屉 -->
+        <div id="battle-log" class="battle-log hidden" aria-live="polite"></div>
+
+        <!-- 战斗态：局部精简结算条（位于底栏上方，永不遮挡底部功能入口） -->
+        <div id="battle-result" class="battle-result hidden">
+          <div class="result-card">
+            <div class="result-copy">
+              <h3 id="result-title"></h3>
+              <div id="result-detail"></div>
+            </div>
+            <div class="battle-actions">
+              <button id="btn-replay-practice" class="arcade-btn cyan mini hidden" type="button">↻ 重播</button>
+              <button id="btn-close-battle" class="arcade-btn gold mini" type="button">确定</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================== 标准登录 / 注册入口屏（未登录时直接展示） ==================== -->
+    <section id="auth-screen" class="auth-screen" aria-label="账号登录与注册">
+      <div class="auth-card">
+        <div class="auth-brand">
+          <div class="auth-brand-avatar">
+            <img src="./battle2d/assets/avatar_penguin_red.webp" alt="企鹅大乐斗" />
+          </div>
+          <div class="auth-brand-copy">
+            <h1>企鹅大乐斗</h1>
+          </div>
+        </div>
+
+        <div class="auth-tabs" role="tablist" aria-label="登录或注册">
+          <button id="auth-tab-login" class="auth-tab active" type="button" role="tab" aria-selected="true" data-auth-mode="login">登录</button>
+          <button id="auth-tab-register" class="auth-tab" type="button" role="tab" aria-selected="false" data-auth-mode="register">注册</button>
+        </div>
+
+        <form id="login-form" class="auth-form" novalidate>
+          <div class="auth-field">
+            <label for="input-account">账号</label>
+            <input id="input-account" type="text" maxlength="32" placeholder="请输入账号（3~32位字母/数字/下划线）" required autocomplete="username" />
+          </div>
+
+          <div id="field-name" class="auth-field hidden">
+            <label for="input-name">角色昵称 <span class="opt-tag">选填</span></label>
+            <input id="input-name" type="text" maxlength="24" placeholder="留空默认使用账号名" autocomplete="nickname" />
+          </div>
+
+          <div class="auth-field">
+            <label for="input-password">密码</label>
+            <div class="pwd-wrap">
+              <input id="input-password" type="password" maxlength="64" placeholder="请输入密码（6~64位）" required autocomplete="current-password" />
+              <button id="btn-toggle-pwd" class="pwd-toggle" type="button" aria-label="显示密码" title="显示或隐藏密码">显示</button>
+            </div>
+          </div>
+
+          <div id="field-confirm-password" class="auth-field hidden">
+            <label for="input-confirm-password">确认密码</label>
+            <input id="input-confirm-password" type="password" maxlength="64" placeholder="请再次输入密码" autocomplete="new-password" />
+          </div>
+
+          <div id="auth-error" class="auth-error hidden" role="alert"></div>
+
+          <button id="btn-login" class="arcade-btn gold auth-submit" type="submit">登 录</button>
+
+          <div class="auth-switch-row">
+            <span id="auth-switch-tip">还没有账号？</span>
+            <button id="btn-auth-switch" class="auth-link-btn" type="button">立即注册</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ==================== 四周悬浮商业 HUD（登录后展示） ==================== -->
+
+    <!-- 左上角：主角头像勋章 + 等级/战力/经验 -->
+    <div class="hud-top-left auth-only hidden">
+      <div id="topbar-hero" class="hero-float">
+        <button id="btn-hero-avatar" class="hero-avatar-btn" type="button" title="点击查看角色属性" aria-label="查看角色属性">
+          <span id="hero-avatar" class="hero-medallion"></span>
+        </button>
+        <span class="hero-identity">
+          <span class="hero-name-row">
+            <span id="hero-name" class="hero-name-trigger" title="点击查看角色属性">红巾企鹅</span>
+            <span id="hero-level" class="lv-pill">Lv.1</span>
+            <button id="btn-power-formula" class="power-pill" type="button" title="点击查看战力构成公式" aria-label="查看战力构成公式">🔥 <b id="hero-power">0</b></button>
+          </span>
+          <span class="exp-row">
+            <span class="exp-wrap"><span id="exp-bar" class="exp-fill"></span></span>
+            <span id="exp-text" class="exp-txt">0/100</span>
+          </span>
+        </span>
+      </div>
+
+      <!-- 左侧边缘活动悬浮图标（升级三选一提醒） -->
+      <button id="btn-open-upgrade" class="left-event-pill hidden" type="button">
+        <span class="event-glow">🎁</span>
+        <span id="upgrade-badge-text">升级三选一</span>
+      </button>
+
+      <!-- 主屏主线任务追踪卡（待机常驻，战斗中自动隐藏） -->
+      <div id="main-quest-tracker" class="main-quest-tracker hidden" aria-label="当前主线任务">
+        <div class="mqt-head">
+          <span id="mqt-step" class="mqt-chip">主线 1/10</span>
+          <strong id="mqt-title">初入武馆</strong>
+          <span id="mqt-prog" class="mqt-prog">0/1</span>
+        </div>
+        <div id="mqt-desc" class="mqt-desc">踢馆通关第 1 关「武馆扫地鹅」</div>
+        <div class="mqt-foot">
+          <span id="mqt-reward" class="mqt-reward"></span>
+          <button id="btn-mqt-action" class="mqt-btn" type="button">前往 ▸</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右上角：悬浮货币资源胶囊 + 连接状态与音效 -->
+    <div class="hud-top-right">
+      <div id="topbar-resources" class="resource-strip auth-only hidden">
+        <div class="res-pill stamina-pill">
+          <svg class="res-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ffdb16" stroke="#7a3200" stroke-width="1.4" d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>
+          <div class="res-val">
+            <b id="stamina-val">100/100</b>
+            <small id="stamina-cd" class="hidden"></small>
+          </div>
+        </div>
+
+        <button id="btn-quick-bag" class="res-pill coin-quick" type="button" title="打开背包">
+          <svg class="coin-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#ffcf24" stroke="#8f4300" stroke-width="2"/><circle cx="12" cy="12" r="6.8" fill="#ffe873" stroke="#d97700" stroke-width="1.4"/><text x="12" y="15.5" text-anchor="middle" font-size="10" font-weight="900" fill="#8f4300">¥</text></svg>
+          <b id="top-gold">0</b>
+        </button>
+      </div>
+
+      <div class="sys-pills" aria-label="系统控制">
+        <button id="btn-settings" class="icon-pill" type="button" title="系统设置" aria-label="设置">
+          <svg class="ui-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.28 7.28 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.49-.42h-3.84a.5.5 0 0 0-.49.42l-.36 2.54c-.58.23-1.12.54-1.63.94l-2.39-.96a.5.5 0 0 0-.61.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.61.22l2.39-.96c.5.4 1.05.72 1.63.94l.36 2.54c.05.24.25.42.49.42h3.84c.24 0 .44-.18.49-.42l.36-2.54c.58-.23 1.12-.54 1.63-.94l2.39.96c.22.09.48 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+          <span class="mute-label">设置</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- ==================== 覆盖在战斗主界面之上的子界面浮窗（战斗全程后台实时运行不中断） ==================== -->
+    <div id="sub-overlay" class="sub-overlay hidden" role="dialog" aria-modal="false" aria-label="功能子界面">
+      <section id="sub-window" class="sub-window">
+        <div class="drawer-head">
+          <div class="drawer-title-wrap">
+            <span id="drawer-emblem" class="drawer-emblem">🎒</span>
+            <h2 id="drawer-title">我的背包</h2>
+          </div>
+          <div class="drawer-head-right">
+            <span id="drawer-meta" class="drawer-meta"></span>
+            <button id="btn-close-drawer" class="sheet-close" type="button" title="关闭并返回战斗画面" aria-label="关闭子界面">✕</button>
+          </div>
+        </div>
+
+        <!-- 面板：闯关踢馆 (PVE) -->
+      <div id="panel-pve" class="drawer-panel hidden">
+        <div id="stage-list" class="card-grid"></div>
+      </div>
+
+      <!-- 面板：异步乐斗 (PvP) -->
+      <div id="panel-pvp" class="drawer-panel hidden">
+        <div id="pvp-list" class="card-grid"></div>
+      </div>
+
+      <!-- 面板：我的背包（仅物品） -->
+      <div id="panel-bag" class="drawer-panel hidden">
+        <div class="drawer-scroll bag-layout">
+          <div id="item-list" class="bag-grid" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <!-- 面板：角色属性（点击头像进入，含改名与实时属性） -->
+      <div id="panel-stats" class="drawer-panel hidden">
+        <div class="drawer-scroll bag-layout">
+          <div class="stats-profile-card">
+            <div class="stats-profile-row">
+              <div class="stats-profile-who">
+                <div class="stats-avatar"><img src="./battle2d/assets/avatar_penguin_red.webp" alt="" /></div>
+                <div class="stats-profile-text">
+                  <strong id="stats-hero-name">红巾企鹅</strong>
+                  <span id="stats-hero-sub">Lv.1</span>
+                </div>
+              </div>
+              <button id="btn-open-rename" class="mini-action gold-mini" type="button">✏️ 改名</button>
+            </div>
+
+            <form id="rename-form" class="rename-form hidden" novalidate>
+              <div class="rename-input-row">
+                <input id="input-rename" type="text" maxlength="24" placeholder="请输入新角色名（1~24字）" />
+                <button id="btn-rename-save" class="arcade-btn gold mini" type="submit">保存</button>
+                <button id="btn-rename-cancel" class="rename-cancel-btn" type="button">取消</button>
+              </div>
+              <div id="rename-error" class="rename-error hidden" role="alert"></div>
+            </form>
+          </div>
+
+          <div id="stat-grid" class="stat-grid"></div>
+        </div>
+      </div>
+
+      <!-- 面板：武库图鉴 -->
+      <div id="panel-arsenal" class="drawer-panel hidden">
+        <div id="arsenal-list" class="arsenal-grid"></div>
+      </div>
+
+      <!-- 面板：战报 -->
+      <div id="panel-records" class="drawer-panel hidden">
+        <div id="record-list" class="record-stack"></div>
+      </div>
+
+      <!-- 面板：排行榜 -->
+      <div id="panel-rank" class="drawer-panel hidden">
+        <div id="rank-tabs" class="rank-tabs" role="tablist" aria-label="排行榜切换">
+          <button type="button" class="rank-tab active" data-rank-tab="1">🔥 战力</button>
+          <button type="button" class="rank-tab" data-rank-tab="2">⭐ 等级</button>
+          <button type="button" class="rank-tab" data-rank-tab="3">🥊 踢馆</button>
+          <button type="button" class="rank-tab" data-rank-tab="4">⚔️ 乐斗</button>
+        </div>
+
+        <div id="rank-board-view" class="rank-board-view">
+          <div class="rank-toolbar">
+            <div class="rank-toolbar-left">
+              <select id="rank-period-select" class="rank-period-select" aria-label="选择期次"></select>
+              <div class="rank-view-switch">
+                <button id="btn-rank-live" class="rank-pill active" type="button">实时榜</button>
+                <button id="btn-rank-settled" class="rank-pill" type="button">获奖榜</button>
+              </div>
+              <span id="rank-deadline" class="rank-deadline"></span>
+            </div>
+            <div class="rank-toolbar-right">
+              <button id="btn-rank-tiers" class="mini-action gold-mini" type="button">🏅 奖励</button>
+            </div>
+          </div>
+
+          <div id="rank-tiers-box" class="rank-tiers-box hidden"></div>
+          <div id="rank-list" class="rank-list" aria-live="polite"></div>
+
+          <div class="rank-footer">
+            <div id="rank-my-bar" class="rank-my-bar"></div>
+            <div class="rank-pager">
+              <button id="btn-rank-prev" class="pager-btn" type="button" aria-label="上一页">◀</button>
+              <span id="rank-page-text" class="pager-text">1 / 1</span>
+              <button id="btn-rank-next" class="pager-btn" type="button" aria-label="下一页">▶</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 面板：邮件 -->
+      <div id="panel-mail" class="drawer-panel hidden">
+        <div class="quest-toolbar mail-toolbar">
+          <div class="quest-toolbar-left">
+            <span id="mail-summary" class="quest-summary">0 封</span>
+          </div>
+          <div class="quest-toolbar-right mail-toolbar-actions">
+            <button id="btn-mail-clean" class="mini-action" type="button" disabled>清理已读</button>
+            <button id="btn-mail-claim-all" class="btn-claim-gold mini-claim-all" type="button" disabled>一键领取</button>
+          </div>
+        </div>
+
+        <div id="mail-body" class="mail-body">
+          <div id="mail-list" class="mail-list" aria-live="polite"></div>
+          <div id="mail-detail" class="mail-detail"></div>
+        </div>
+      </div>
+
+      <!-- 面板：任务 -->
+      <div id="panel-quest" class="drawer-panel hidden">
+        <div id="quest-tabs" class="rank-tabs" role="tablist" aria-label="任务分类切换">
+          <button type="button" class="rank-tab active" data-quest-tab="4">
+            🧭 主线<span id="quest-dot-4" class="inline-red-dot hidden">0</span>
+          </button>
+          <button type="button" class="rank-tab" data-quest-tab="1">
+            ☀️ 每日<span id="quest-dot-1" class="inline-red-dot hidden">0</span>
+          </button>
+          <button type="button" class="rank-tab" data-quest-tab="2">
+            📅 每周<span id="quest-dot-2" class="inline-red-dot hidden">0</span>
+          </button>
+          <button type="button" class="rank-tab" data-quest-tab="3">
+            🏅 成就<span id="quest-dot-3" class="inline-red-dot hidden">0</span>
+          </button>
+        </div>
+
+        <div class="quest-toolbar">
+          <div class="quest-toolbar-left">
+            <span id="quest-summary" class="quest-summary">0 / 0</span>
+            <span id="quest-reset-tip" class="rank-deadline"></span>
+          </div>
+          <div class="quest-toolbar-right">
+            <button id="btn-quest-claim-all" class="btn-claim-gold mini-claim-all" type="button" disabled>一键领取</button>
+          </div>
+        </div>
+
+        <div id="quest-list" class="quest-list" aria-live="polite"></div>
+      </div>
+
+      <!-- 面板：试招 -->
+      <div id="panel-training" class="drawer-panel hidden">
+        <div class="drawer-scroll training-layout">
+          <div class="training-preview">
+            <div id="training-icon" class="training-icon-pedestal"></div>
+            <div class="training-meta">
+              <div class="training-name-line">
+                <strong id="training-weapon-name">开山金锤</strong>
+                <span id="training-weapon-tag" class="training-weapon-tag">重型</span>
+              </div>
+              <p id="practice-desc" class="training-desc"></p>
+            </div>
+            <button id="btn-drill" class="arcade-btn gold mini" type="button">▶ 试招</button>
+          </div>
+          <select id="practice-prop" aria-label="选择兵器试招">
+            <optgroup label="兵器"></optgroup>
+          </select>
+          <div id="training-chips" class="training-chips" aria-label="快捷兵器栏"></div>
+        </div>
+      </div>
+      </section>
+    </div>
+
+    <!-- ==================== 底部商业游戏导航栏（登录后展示） ==================== -->
+    <footer class="hud-bottom auth-only hidden" aria-label="主功能导航">
+      <!-- 底部左侧：游戏功能图标列 -->
+      <nav class="bottom-dock" aria-label="系统功能">
+        <button id="nav-bag" class="dock-item" data-drawer="bag" type="button">
+          <span class="dock-circle bag">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18 6h-2a4 4 0 0 0-8 0H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2zm-6-2a2 2 0 0 1 2 2h-4a2 2 0 0 1 2-2zm4 10H8v-2h8v2z"/></svg>
+          </span>
+          <span class="dock-label">背包</span>
+        </button>
+
+        <button id="nav-arsenal" class="dock-item" data-drawer="arsenal" type="button">
+          <span class="dock-circle arsenal">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 9.5 8.5 3 9.3l5 4.3L6.5 20 12 16.6 17.5 20 16 13.6l5-4.3-6.5-.8z"/></svg>
+          </span>
+          <span id="arsenal-count" class="dock-badge">0</span>
+          <span class="dock-label">武库</span>
+        </button>
+
+        <button id="nav-records" class="dock-item" data-drawer="records" type="button">
+          <span class="dock-circle records">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-2 14H7v-2h10v2zm0-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>
+          </span>
+          <span id="revenge-dot" class="dock-badge red hidden">0</span>
+          <span class="dock-label">战报</span>
+        </button>
+
+        <button id="nav-quest" class="dock-item" data-drawer="quest" type="button">
+          <span class="dock-circle quest">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 3h-4.18A3 3 0 0 0 9.18 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm-7 0a1 1 0 1 1 0 2 1 1 0 0 1 0-2zm-1.4 13.4-3.3-3.3 1.4-1.4 1.9 1.9 4.7-4.7 1.4 1.4-6.1 6.1z"/></svg>
+          </span>
+          <span id="quest-dot" class="dock-badge red hidden">0</span>
+          <span class="dock-label">任务</span>
+        </button>
+
+        <button id="nav-rank" class="dock-item" data-drawer="rank" type="button">
+          <span class="dock-circle rank">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 5h-2V3H7v2H5a2 2 0 0 0-2 2v1a5 5 0 0 0 4 4.9A6 6 0 0 0 11 16.9V19H8v2h8v-2h-3v-2.1a6 6 0 0 0 4-4A5 5 0 0 0 21 8V7a2 2 0 0 0-2-2zM5 8V7h2v3.8A3 3 0 0 1 5 8zm14 0a3 3 0 0 1-2 2.8V7h2v1z"/></svg>
+          </span>
+          <span class="dock-label">排行</span>
+        </button>
+
+        <button id="nav-mail" class="dock-item" data-drawer="mail" type="button">
+          <span class="dock-circle mail">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5v2z"/></svg>
+          </span>
+          <span id="mail-dot" class="dock-badge red hidden">0</span>
+          <span class="dock-label">邮件</span>
+        </button>
+
+        <button id="nav-training" class="dock-item" data-drawer="training" type="button">
+          <span class="dock-circle training">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="4.6" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>
+          </span>
+          <span class="dock-label">试招</span>
+        </button>
+      </nav>
+
+      <!-- 底部右侧：主战入口按钮 -->
+      <div class="bottom-battle-plates">
+        <button id="nav-pve" class="king-plate gold hero-plate-cta" data-drawer="pve" type="button">
+          <span class="plate-inner">
+            <span class="plate-ico">🥊</span>
+            <span class="plate-copy"><strong>闯关踢馆</strong><small id="pve-cta-sub">第1关</small></span>
+          </span>
+        </button>
+      </div>
+    </footer>
+
+    <!-- ==================== 战力构成弹窗 ==================== -->
+    <div id="power-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="战力构成">
+      <div class="settings-window power-window">
+        <div class="drawer-head">
+          <div class="drawer-title-wrap">
+            <span class="drawer-emblem">🔥</span>
+            <h2 class="settings-title">战力构成</h2>
+          </div>
+          <button id="btn-close-power" class="sheet-close" type="button" title="关闭" aria-label="关闭战力构成">✕</button>
+        </div>
+
+        <div class="power-body">
+          <div class="power-total-bar">
+            <span>总战力</span>
+            <strong id="power-modal-total">0</strong>
+          </div>
+          <div id="power-formula-expr" class="power-formula-expr"></div>
+          <div id="power-breakdown" class="power-breakdown"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 设置弹窗 ==================== -->
+    <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="设置">
+      <div class="settings-window">
+        <div class="drawer-head">
+          <div class="drawer-title-wrap">
+            <span class="drawer-emblem">⚙️</span>
+            <h2 class="settings-title">设置</h2>
+          </div>
+          <button id="btn-close-settings" class="sheet-close" type="button" title="关闭" aria-label="关闭设置">✕</button>
+        </div>
+
+        <div class="settings-body">
+          <div class="settings-row">
+            <div class="settings-info">
+              <strong>音效</strong>
+              <small id="sound-status-text">已开启</small>
+            </div>
+            <button id="btn-mute" class="switch-btn on" type="button" role="switch" aria-checked="true" aria-label="切换游戏音效">
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
+
+          <div class="settings-card auth-only hidden">
+            <div class="settings-row-inner">
+              <div class="settings-info">
+                <strong>登录密码</strong>
+              </div>
+              <button id="btn-open-change-pwd" class="mini-action gold-mini" type="button">修改密码</button>
+            </div>
+
+            <form id="change-pwd-form" class="change-pwd-form hidden" novalidate>
+              <input id="input-old-pwd" type="password" maxlength="64" placeholder="原密码" autocomplete="current-password" />
+              <input id="input-new-pwd" type="password" maxlength="64" placeholder="新密码（6~64位）" autocomplete="new-password" />
+              <input id="input-confirm-new-pwd" type="password" maxlength="64" placeholder="确认新密码" autocomplete="new-password" />
+              <div id="change-pwd-error" class="rename-error hidden" role="alert"></div>
+              <div class="change-pwd-actions">
+                <button id="btn-change-pwd-save" class="arcade-btn gold mini" type="submit">确认修改</button>
+                <button id="btn-change-pwd-cancel" class="rename-cancel-btn" type="button">取消</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="settings-row auth-only hidden">
+            <div class="settings-info">
+              <strong>账号</strong>
+              <small id="settings-account"></small>
+            </div>
+            <button id="btn-logout" class="btn-danger-logout" type="button">退出登录</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 升级三选一弹窗 ==================== -->
+    <div id="upgrade-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="升级三选一">
+      <div class="upgrade-window">
+        <div class="upgrade-header">
+          <div class="upgrade-title-bar">
+            <h2>升级三选一</h2>
+            <button id="btn-close-upgrade" class="sheet-close" type="button" title="关闭" aria-label="稍后选择">✕</button>
+          </div>
+          <div id="upgrade-sub" class="upgrade-sub"></div>
+        </div>
+        <div id="upgrade-cards" class="upgrade-cards"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </div>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -14,6 +14,7 @@ enum QuestCategory {
   QUEST_CATEGORY_DAILY = 1;       // 每日任务
   QUEST_CATEGORY_WEEKLY = 2;      // 每周任务
   QUEST_CATEGORY_ACHIEVEMENT = 3; // 成长成就（永久一次性）
+  QUEST_CATEGORY_MAIN = 4;        // 主线任务（线性串联解锁，永久一次性）
 }
 
 message QuestEntry {
@@ -27,8 +28,11 @@ message QuestEntry {
   bool reached = 8;               // progress >= target
   bool claimed = 9;               // 当前周期（或永久）是否已领取
   int64 claimed_at = 10;          // 已领时间戳(秒)，未领为 0
-  int64 reset_at = 11;            // 周期任务下次重置时间戳(秒)，永久成就为 0
+  int64 reset_at = 11;            // 周期任务下次重置时间戳(秒)，永久任务为 0
   repeated ItemAmount rewards = 12;
+  int32 prev_quest_id = 13;       // 前置任务 ID（0=无前置）
+  bool unlocked = 14;             // 是否已解锁（无前置或前置已领取）
+  string jump_type = 15;          // 快捷跳转类型（pve/pvp/arsenal/bag/upgrade/stats 等）
 }
 
 // 2501 / 2502：拉取全部已启用任务与成就进度及红点统计
@@ -41,6 +45,7 @@ message S2C_QuestList {
   int32 weekly_claimable = 4;     // 每周可领数
   int32 achievement_claimable = 5;// 成就可领数
   int64 server_time = 6;
+  int32 main_claimable = 7;       // 主线可领数
 }
 
 // 2503 / 2504：领取单个已达标任务/成就奖励
@@ -56,7 +61,7 @@ message S2C_ClaimQuest {
 
 // 2505 / 2506：一键领取指定分类（或全部分类）所有已达标未领奖任务
 message C2S_ClaimAllQuests {
-  int32 category = 1;             // 0=全部分类 1=每日 2=每周 3=成就
+  int32 category = 1;             // 0=全部分类 1=每日 2=每周 3=成就 4=主线
 }
 
 message S2C_ClaimAllQuests {
@@ -68,4 +73,5 @@ message S2C_ClaimAllQuests {
   int32 weekly_claimable = 6;
   int32 achievement_claimable = 7;
   int64 server_time = 8;
+  int32 main_claimable = 9;       // 主线可领数
 }

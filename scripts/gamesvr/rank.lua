@@ -11,7 +11,7 @@ local enums = require("config.enums")
 local EVENT = require("gamesvr.events")
 local PlayerBase = require("gamesvr.player_base")
 local PlayerFighter = require("gamesvr.player_fighter")
-local PlayerItems = require("gamesvr.player_items")
+local Mail = require("gamesvr.mail")
 
 local RankScoreType = enums.RankScoreType
 local RankScheduleType = enums.RankScheduleType
@@ -20,8 +20,6 @@ local RankPeriodStatus = enums.RankPeriodStatus
 local M = {}
 
 local PAGE_SIZE = 20
-local REWARD_PAGE_DEFAULT = 20
-local REWARD_PAGE_MAX = 50
 local WRITE_RETRY_LIMIT = 3
 
 local function ensure_state()
@@ -31,7 +29,6 @@ local function ensure_state()
             history = {},       -- [server_id][score_type] = { records, max_at, max_seq, in_flight, settling, deferred, deferred_best, flush_waiters }
             pvp = {},           -- [server_id][board_id][period_id] = { days, scores, max_at, max_seq, in_flight, flush_waiters }
             settled = {},       -- [server_id][board_id][period_id] = { settled, settling, paused, rows, by_uid }
-            user_rewards = {},  -- [uid][key] = row
             pending_db = {},    -- [write_id] = job
             next_write_id = 0,
             last_check_sec = 0,
@@ -46,10 +43,6 @@ end
 
 local function pvp_key(sid, bid, pid)
     return string.format("P:%d:%d:%d", sid, bid, pid)
-end
-
-local function reward_key(bid, pid)
-    return string.format("%d:%d", bid, pid)
 end
 
 local function note_server(sid)
@@ -356,17 +349,7 @@ local function track_db_write(bucket, submit_fn, label, ignore_dup)
     dispatch()
 end
 
--- ==================== 奖单内存索引 ====================
-
-local function index_reward_row(row)
-    local st = ensure_state()
-    local umap = st.user_rewards[row.user_id]
-    if not umap then
-        umap = {}
-        st.user_rewards[row.user_id] = umap
-    end
-    umap[reward_key(row.board_id, row.period_id)] = row
-end
+-- ==================== 已结算获奖名单内存缓存 ====================
 
 local function store_settled_rows(sid, bid, pid, rows)
     local entry = get_settled(sid, bid, pid, true)
@@ -383,11 +366,9 @@ local function store_settled_rows(sid, bid, pid, rows)
             reached_at = row.reached_at,
             reach_seq = row.reach_seq,
             gold = row.gold,
-            claimed_at = row.claimed_at or 0,
         }
         entry.rows[i] = copy
         entry.by_uid[copy.user_id] = copy
-        index_reward_row(copy)
     end
     entry.settled = true
     entry.settling = false
@@ -537,7 +518,6 @@ local function build_reward_rows(sid, p)
                 reached_at = item.reached_at,
                 reach_seq = item.reach_seq,
                 gold = gold,
-                claimed_at = 0,
             }
         end
     end
@@ -564,10 +544,11 @@ local function settle_period(sid, p)
         end
     end
 
-    -- 无数据库测试模式或纯内存模式：同步直接完成结算
+    -- 无数据库测试模式或纯内存模式：同步直接完成结算并向邮箱投递奖励邮件
     if not cpp.db_enabled then
         local rows = build_reward_rows(sid, p)
         store_settled_rows(sid, p.board_id, p.period_id, rows)
+        Mail.send_rank_rewards(sid, p, rows, cpp.now_sec())
         finish_fence()
         return true
     end
@@ -592,28 +573,28 @@ local function settle_period(sid, p)
             end
         end
 
-        -- 2. 生成达标前 100 名固定奖单
+        -- 2. 生成达标前 100 名获奖快照
         local rows = build_reward_rows(sid, p)
         if #rows == 0 then
-            -- 空榜不写占位行，标记按 0 人结算。
             store_settled_rows(sid, p.board_id, p.period_id, {})
             cpp.log_info(string.format("[Rank] Settled empty server=%d board=%d period=%d",
                 sid, p.board_id, p.period_id))
             return
         end
 
-        -- 3. 单条多行 INSERT 原子提交整期奖单
+        -- 3. 单条多行 INSERT 写入获奖快照，随后幂等批量投递奖励邮件
         local ok_ins, affected, errno = async.await(function(done)
             return cpp.db_rank_insert_rewards(sid, rows, done)
         end, 8000)
         if ok_ins and affected == #rows then
             store_settled_rows(sid, p.board_id, p.period_id, rows)
-            cpp.log_info(string.format("[Rank] Settled server=%d board=%d period=%d winners=%d",
+            Mail.send_rank_rewards(sid, p, rows, cpp.now_sec())
+            cpp.log_info(string.format("[Rank] Settled & mailed server=%d board=%d period=%d winners=%d",
                 sid, p.board_id, p.period_id, #rows))
             return
         end
 
-        -- 4. 结果不明或唯一键冲突时，按原期读回核对
+        -- 4. 结果不明或唯一键冲突时，按原期读回核对并幂等补发邮件
         cpp.log_warn(string.format("[Rank] Settle insert uncertain/conflict server=%d board=%d period=%d errno=%s, verifying",
             sid, p.board_id, p.period_id, tostring(errno)))
         local ok_load, existing = async.await(function(done)
@@ -626,14 +607,14 @@ local function settle_period(sid, p)
             return
         end
         if #existing == 0 then
-            -- 实际未写入，保留未结算状态供下一次检查重试
             cpp.log_warn(string.format("[Rank] Settle not persisted, will retry server=%d board=%d period=%d",
                 sid, p.board_id, p.period_id))
             return
         end
         if rows_equal(existing, rows) then
             store_settled_rows(sid, p.board_id, p.period_id, existing)
-            cpp.log_info(string.format("[Rank] Settle verified existing server=%d board=%d period=%d winners=%d",
+            Mail.send_rank_rewards(sid, p, existing, cpp.now_sec())
+            cpp.log_info(string.format("[Rank] Settle verified existing & ensured mail server=%d board=%d period=%d winners=%d",
                 sid, p.board_id, p.period_id, #existing))
         else
             entry.paused = true
@@ -742,12 +723,10 @@ function M.register_reward(row)
         reached_at = row.reached_at,
         reach_seq = row.reach_seq,
         gold = row.gold,
-        claimed_at = row.claimed_at or 0,
     }
     entry.rows[#entry.rows + 1] = copy
     entry.by_uid[copy.user_id] = copy
     entry.settled = true
-    index_reward_row(copy)
 end
 
 -- 老服首次接入：按启用时刻把已校准战力与等级作为初始起点（同批序号为 0），仅在到期补结后执行。
@@ -879,25 +858,7 @@ M.events = {
     end,
 }
 
--- ==================== 客户端协议接口（2401~2408） ====================
-
-local function count_unclaimed(uid)
-    local st = ensure_state()
-    local umap = st.user_rewards[uid]
-    if not umap then return 0 end
-    local n = 0
-    for _, row in pairs(umap) do
-        if (row.claimed_at or 0) == 0 then n = n + 1 end
-    end
-    return n
-end
-
-local function has_unclaimed_for(uid, bid, pid)
-    local st = ensure_state()
-    local umap = st.user_rewards[uid]
-    local row = umap and umap[reward_key(bid, pid)]
-    return row ~= nil and (row.claimed_at or 0) == 0
-end
+-- ==================== 客户端协议接口（2401~2404） ====================
 
 local function decorate_entry(item, gold)
     local resident = G.State.residents and G.State.residents[item.user_id]
@@ -941,7 +902,6 @@ function M.periods(sess)
         local board = cfg.RANK_BOARDS[bid]
         local plist = resolve_board_periods(sid, board, now)
         if #plist > 0 then
-            -- 同类多期按期号倒序展示，优先展示最新/当前期
             for i = #plist, 1, -1 do
                 local p = plist[i]
                 local st_code = period_status(sid, p, now)
@@ -956,12 +916,10 @@ function M.periods(sess)
                         end_at = p.end_at,
                         status = st_code,
                         top_n = p.top_n,
-                        has_unclaimed_reward = has_unclaimed_for(uid, p.board_id, p.period_id),
                     }
                 end
             end
         elseif board.enabled == 1 and board.score_type ~= RankScoreType.PVP_WIN then
-            -- 没有活动期时，常驻历史榜仍允许查看实时纪录
             out[#out + 1] = {
                 board_id = board.board_id,
                 period_id = 0,
@@ -972,14 +930,12 @@ function M.periods(sess)
                 end_at = 0,
                 status = RankPeriodStatus.ACTIVE,
                 top_n = board.top_n,
-                has_unclaimed_reward = false,
             }
         end
     end
 
     return "S2C_RankPeriods", {
         periods = out,
-        unclaimed_count = count_unclaimed(uid),
         server_time = now,
     }
 end
@@ -1043,7 +999,6 @@ function M.rank_list(sess, req)
             score = mine and mine.score or 0,
             reached_at = mine and mine.reached_at or 0,
             reward_gold = mine and mine.gold or 0,
-            claimed_at = mine and mine.claimed_at or 0,
         }
         return "S2C_RankList", {
             board_id = bid,
@@ -1072,7 +1027,6 @@ function M.rank_list(sess, req)
         or history_key(sid, board.score_type)
     local stats = cpp.rank_stats(idx_key)
     local cur_ver = stats and stats.version or 0
-    -- 实时榜版本变化时自动回到第 1 页，避免翻页重复或漏人。
     if (req.board_ver or 0) > 0 and req.board_ver ~= cur_ver then
         page = 1
     end
@@ -1096,7 +1050,6 @@ function M.rank_list(sess, req)
         entries[i] = decorate_entry(item, est_gold)
     end
 
-    -- 本人状态：第 101 名以外仍返回准确名次，未达门槛显示未上榜与个人纪录。
     local mine = cpp.rank_get(idx_key, uid)
     local my_ranked = mine ~= nil and mine.score >= min_score
     local my_rank_no = my_ranked and mine.rank_no or 0
@@ -1108,7 +1061,6 @@ function M.rank_list(sess, req)
         score = mine and mine.score or 0,
         reached_at = mine and mine.reached_at or 0,
         reward_gold = my_gold,
-        claimed_at = 0,
     }
 
     return "S2C_RankList", {
@@ -1130,146 +1082,6 @@ function M.rank_list(sess, req)
         tiers = copy_tiers(tier_id),
         server_time = now,
     }
-end
-
-local function make_reward_record(sid, row, now)
-    local board, p = find_period(sid, row.board_id, row.period_id, now)
-    return {
-        board_id = row.board_id,
-        period_id = row.period_id,
-        board_name = board and board.name or ("榜单#" .. tostring(row.board_id)),
-        score_type = board and board.score_type or 0,
-        rank_no = row.rank_no,
-        score = row.score,
-        reached_at = row.reached_at,
-        gold = row.gold,
-        claimed_at = row.claimed_at or 0,
-        end_at = p and p.end_at or 0,
-    }
-end
-
--- 2405: C2S_RankRewards
-function M.rewards(sess, req)
-    local uid = sess.user_id
-    if not uid then return cpp.ErrorCode.ERROR_NOT_LOGGED_IN end
-    local sid = PlayerBase.get(uid, "server_id")
-    if not sid or sid <= 0 then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-
-    local now = cpp.now_sec()
-    M.check_due_settlements(sid, now)
-
-    local st = ensure_state()
-    local all = {}
-    local unclaimed = 0
-    for _, row in pairs(st.user_rewards[uid] or {}) do
-        if row.server_id == sid then
-            if (row.claimed_at or 0) == 0 then unclaimed = unclaimed + 1 end
-            all[#all + 1] = row
-        end
-    end
-    table.sort(all, function(a, b)
-        local ua = (a.claimed_at or 0) == 0
-        local ub = (b.claimed_at or 0) == 0
-        if ua ~= ub then return ua end
-        if a.period_id ~= b.period_id then return a.period_id > b.period_id end
-        return a.board_id < b.board_id
-    end)
-
-    local page = math.max(1, req.page or 1)
-    local psize = req.page_size or REWARD_PAGE_DEFAULT
-    if psize < 1 then psize = REWARD_PAGE_DEFAULT end
-    if psize > REWARD_PAGE_MAX then psize = REWARD_PAGE_MAX end
-
-    local first = (page - 1) * psize + 1
-    local last = math.min(#all, first + psize - 1)
-    local records = {}
-    for i = first, last do
-        records[#records + 1] = make_reward_record(sid, all[i], now)
-    end
-
-    return "S2C_RankRewards", {
-        records = records,
-        total = #all,
-        unclaimed_count = unclaimed,
-        page = page,
-        page_size = psize,
-    }
-end
-
-local function send_error(conn_id, msg_id, code)
-    cpp.send_proto(conn_id, "S2C_Error", { request_id = msg_id, code = code })
-end
-
--- 2407: C2S_ClaimRankReward
-function M.claim_reward(sess, req, conn_id)
-    local uid = sess.user_id
-    if not uid then return cpp.ErrorCode.ERROR_NOT_LOGGED_IN end
-    local sid = PlayerBase.get(uid, "server_id")
-    if not sid or sid <= 0 then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-
-    local bid = req.board_id or 0
-    local pid = req.period_id or 0
-    if bid <= 0 or pid <= 0 then return cpp.ErrorCode.ERROR_INVALID_ARGUMENT end
-
-    local now = cpp.now_sec()
-    M.check_due_settlements(sid, now)
-
-    local settled = get_settled(sid, bid, pid, false)
-    if not settled or not settled.settled then
-        local _, p = find_period(sid, bid, pid, now)
-        if not p then return cpp.ErrorCode.ERROR_RANK_NOT_FOUND end
-        if period_status(sid, p, now) == RankPeriodStatus.SETTLING then
-            return cpp.ErrorCode.ERROR_RANK_SETTLING
-        end
-        return cpp.ErrorCode.ERROR_RANK_NOT_SETTLED
-    end
-
-    local row = settled.by_uid[uid]
-    if not row then return cpp.ErrorCode.ERROR_RANK_REWARD_NOT_FOUND end
-    if (row.claimed_at or 0) > 0 then return cpp.ErrorCode.ERROR_RANK_REWARD_CLAIMED end
-    if PlayerItems.is_claim_busy(uid) then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
-
-    -- 无数据库测试模式：直接走在线物品发放并更新内存状态
-    if not cpp.db_enabled then
-        local ok_g, _, why_id = PlayerItems.grant(uid, {{ item_id = cfg.ItemID.GOLD, quantity = row.gold }}, enums.ItemReason.RANK)
-        if not ok_g then
-            if why_id == cfg.ItemID.GOLD then return cpp.ErrorCode.ERROR_RANK_GOLD_OVERFLOW end
-            return cpp.ErrorCode.ERROR_RANK_GOLD_OVERFLOW
-        end
-        row.claimed_at = now
-        local bal = PlayerItems.get(uid, cfg.ItemID.GOLD) or 0
-        return "S2C_ClaimRankReward", {
-            record = make_reward_record(sid, row, now),
-            gold_balance = bal,
-        }
-    end
-
-    local started, why = PlayerItems.claim_rank_gold(uid, sid, bid, pid, now, function(ok, status, verified)
-        if verified and (verified.claimed_at or 0) > 0 then
-            row.claimed_at = verified.claimed_at
-        end
-        -- 断线仅取消回包；核对与同步基线已在 PlayerItems 独立协程内完成。
-        if G.State.sessions[conn_id] ~= sess or sess.closing then return end
-        if ok and status == "claimed" then
-            cpp.send_proto(conn_id, "S2C_ClaimRankReward", {
-                record = make_reward_record(sid, row, now),
-                gold_balance = verified.gold_balance,
-            })
-        elseif status == "already_claimed" then
-            send_error(conn_id, cpp.MessageId.C2S_ClaimRankReward, cpp.ErrorCode.ERROR_RANK_REWARD_CLAIMED)
-        elseif status == "overflow" then
-            send_error(conn_id, cpp.MessageId.C2S_ClaimRankReward, cpp.ErrorCode.ERROR_RANK_GOLD_OVERFLOW)
-        elseif status == "not_found" then
-            send_error(conn_id, cpp.MessageId.C2S_ClaimRankReward, cpp.ErrorCode.ERROR_RANK_REWARD_NOT_FOUND)
-        else
-            send_error(conn_id, cpp.MessageId.C2S_ClaimRankReward, cpp.ErrorCode.ERROR_INTERNAL)
-        end
-    end)
-
-    if not started then
-        return why == "busy" and cpp.ErrorCode.ERROR_PLAYER_BUSY or cpp.ErrorCode.ERROR_INTERNAL
-    end
-    return cpp.ErrorCode.ERROR_OK
 end
 
 return M

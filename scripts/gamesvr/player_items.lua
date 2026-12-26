@@ -86,7 +86,7 @@ local function collect(rows, totals, field)
     return true
 end
 
-local function apply(uid, costs, gains, reason, check_only, cap, counter_id)
+local function apply(uid, costs, gains, reason, check_only, cap, counter_id, bypass_claim_lock)
     if G.State.stopping then return false, "stopping" end
     local p = players.get(uid)
     if not p then return false, "offline" end
@@ -110,7 +110,7 @@ local function apply(uid, costs, gains, reason, check_only, cap, counter_id)
         if not ok then return false, why end
     end
     if not next(totals) then return false, "invalid_list" end
-    if not check_only and totals[cfg.ItemID.GOLD] and G.State.gold_claims[uid] then
+    if not check_only and not bypass_claim_lock and G.State.gold_claims[uid] then
         return false, "gold_busy"
     end
     for id in pairs(totals) do ids[#ids + 1] = id end
@@ -152,9 +152,13 @@ function M.check(uid, costs)
     return apply(uid, costs, nil, nil, true)
 end
 
+function M.can_grant(uid, gains)
+    return apply(uid, nil, gains, nil, true)
+end
+
 ---@param reason ItemReason
-function M.grant(uid, gains, reason)
-    return apply(uid, nil, gains, reason)
+function M.grant(uid, gains, reason, bypass_claim_lock)
+    return apply(uid, nil, gains, reason, false, false, nil, bypass_claim_lock)
 end
 
 ---@param reason ItemReason
@@ -199,119 +203,27 @@ function M.defer_release(uid, fn)
     return true
 end
 
--- 按 UID 串行执行排行榜金币原子领奖：
--- 1) 暂缓在线金币变动并等待旧金币快照确认落库
--- 2) 幂等补建零数量金币行
--- 3) 执行单条 JOIN UPDATE 原子加金币并标记 claimed_at
--- 4) 读回核对奖单和余额并同步内存基线；断线仅取消回包，核对完成前阻止释放和重登
-function M.claim_rank_gold(uid, server_id, board_id, period_id, now, on_done)
-    if G.State.stopping then return false, "stopping" end
-    local p = G.State.players[uid]
-    if not p then return false, "offline" end
-    if G.State.gold_claims[uid] then return false, "busy" end
-    if not cpp.db_enabled then return false, "db_disabled" end
-
+-- 通用异步领奖互斥锁（邮件附件等异步 DB 确认期间防并发改物品及延迟下线释放）
+function M.begin_claim(uid)
+    if G.State.stopping then return nil, "stopping" end
+    if not G.State.players[uid] then return nil, "offline" end
+    if G.State.gold_claims[uid] then return nil, "busy" end
     local claim = { uid = uid, release_waiters = {} }
     G.State.gold_claims[uid] = claim
+    return claim
+end
 
-    local claim_guard = {
-        __close = function()
-            if G.State.gold_claims[uid] == claim then
-                G.State.gold_claims[uid] = nil
-            end
-            for _, fn in ipairs(claim.release_waiters) do
-                fn()
-            end
-        end,
-    }
-
-    local started, why = async.run(nil, function()
-        local _guard <close> = setmetatable({}, claim_guard)
-        local gold_id = cfg.ItemID.GOLD
-        local max_gold = cfg.ITEMS[gold_id].max_count
-        local records = p.modules[PlayerModule.ITEMS].records
-        local gold_rec = records[gold_id]
-        local before_gold = gold_rec and gold_rec.row.quantity or 0
-
-        -- 1. 等旧金币脏快照全部确认，防止旁路加币被旧余额覆盖
-        if gold_rec then
-            local ok_clean, reason = async.await(function(done)
-                return autosave.wait_clean(gold_rec, done)
-            end, 8000)
-            if not ok_clean then
-                on_done(false, "flush_failed", nil, reason)
-                return
-            end
-            before_gold = gold_rec.row.quantity
-        else
-            -- 2. 尚无金币行时按 (user_id, 1) 幂等补建零行
-            local ok_ins = async.await(function(done)
-                return cpp.db_rank_ensure_gold_row(uid, done)
-            end, 5000)
-            if not ok_ins then
-                on_done(false, "ensure_failed")
-                return
-            end
-            gold_rec = track(p, gold_id, 0)
-            before_gold = gold_rec and gold_rec.row.quantity or 0
-        end
-
-        -- 3. 单条自动提交多表 JOIN UPDATE 原子加金币并标记已领
-        local ok_upd, affected, upd_errno = async.await(function(done)
-            return cpp.db_rank_claim_reward(server_id, board_id, period_id, uid, now, max_gold, done)
-        end, 5000)
-
-        -- 4. 无论成功、0行、超时或2013，统一读回核对奖单和最新余额（必要时重试一次）
-        local ok_ver, verified
-        for _ = 1, 2 do
-            ok_ver, verified = async.await(function(done)
-                return cpp.db_rank_verify_claim(server_id, board_id, period_id, uid, done)
-            end, 5000)
-            if ok_ver then break end
-        end
-        if not ok_ver then
-            on_done(false, "verify_failed", nil, upd_errno)
-            return
-        end
-        if not verified then
-            on_done(false, "not_found")
-            return
-        end
-
-        -- 同步内存金币基线（不标脏，避免把已确认的余额再刷回库）
-        if gold_rec then
-            autosave.sync_baseline(gold_rec, { quantity = verified.gold_balance })
-        elseif verified.gold_balance > 0 then
-            gold_rec = track(p, gold_id, verified.gold_balance)
-        end
-
-        if verified.gold_balance ~= before_gold and G.State.players[uid] == p and p.conn_id then
-            Event.emit(EVENT.ITEMS_CHANGED, uid, ItemReason.RANK, {
-                { item_id = gold_id, before = before_gold, after = verified.gold_balance },
-            }, cfg.CounterID.NONE)
-        end
-
-        if ok_upd and affected == 2 and verified.claimed_at > 0 then
-            on_done(true, "claimed", verified)
-        elseif verified.claimed_at > 0 then
-            -- 若 UPDATE 因超时/2013未回包但实际已由本次写入成功，按已领取返回成功；否则明确告知已领
-            if not ok_upd and verified.claimed_at == now and verified.gold_balance == before_gold + verified.gold then
-                on_done(true, "claimed", verified)
-            else
-                on_done(false, "already_claimed", verified)
-            end
-        elseif verified.gold_balance > max_gold - verified.gold then
-            on_done(false, "overflow", verified)
-        else
-            on_done(false, "claim_failed", verified)
-        end
-    end)
-
-    if not started then
+function M.end_claim(claim)
+    if not claim then return end
+    local uid = claim.uid
+    if G.State.gold_claims[uid] == claim then
         G.State.gold_claims[uid] = nil
-        return false, why
     end
-    return true
+    local waiters = claim.release_waiters
+    claim.release_waiters = {}
+    for _, fn in ipairs(waiters) do
+        fn()
+    end
 end
 
 return M

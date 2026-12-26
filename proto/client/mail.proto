@@ -1,0 +1,92 @@
+syntax = "proto3";
+
+package game.client;
+
+// ============================================================================
+// 通用邮件系统协议（2601~2611）
+// 排行榜结算奖励、系统补偿及后续活动发奖统一经由邮箱投递，支持红点、附件领取与清理。
+// ============================================================================
+
+enum MailType {
+  MAIL_TYPE_UNSPECIFIED = 0;
+  MAIL_TYPE_SYSTEM = 1;       // 系统通知 / 补偿
+  MAIL_TYPE_RANK_REWARD = 2;  // 排行榜结算奖励
+}
+
+message MailAttachment {
+  int32 item_id = 1;
+  int64 quantity = 2;
+  string name = 3;
+}
+
+message MailEntry {
+  int64 mail_id = 1;
+  int32 mail_type = 2;
+  string title = 3;
+  string content = 4;
+  repeated MailAttachment attachments = 5;
+  bool is_read = 6;
+  int64 claimed_at = 7;       // 0=未领或无附件，>0=已领时间戳
+  int64 created_at = 8;
+  int64 expire_at = 9;
+}
+
+// 2601 / 2602：拉取当前未过期邮件列表（按发送时间倒序，最多 100 封）
+message C2S_MailList {}
+
+message S2C_MailList {
+  repeated MailEntry mails = 1;
+  int32 unread_count = 2;
+  int32 claimable_count = 3;
+  int32 red_count = 4;        // 未读或有未领附件的邮件总数
+  int64 server_time = 5;
+}
+
+// 2603 / 2604：标记单封邮件已读
+message C2S_MailRead {
+  int64 mail_id = 1;
+}
+
+message S2C_MailRead {
+  int64 mail_id = 1;
+  int32 red_count = 2;
+}
+
+// 2605 / 2606：领取单封邮件附件（同时自动标为已读）
+message C2S_MailClaim {
+  int64 mail_id = 1;
+}
+
+message S2C_MailClaim {
+  int64 mail_id = 1;
+  int64 claimed_at = 2;
+  repeated MailAttachment granted = 3;
+  int32 red_count = 4;
+}
+
+// 2607 / 2608：一键领取全部未领附件
+message C2S_MailClaimAll {}
+
+message S2C_MailClaimAll {
+  repeated int64 claimed_mail_ids = 1;
+  repeated MailAttachment granted = 2;
+  bool partial_limit = 3;     // true 表示部分邮件因背包上限暂留邮箱
+  int32 red_count = 4;
+}
+
+// 2609 / 2610：删除邮件（mail_id > 0 删单封；mail_id == 0 一键删除全部已读且无未领附件邮件）
+message C2S_MailDelete {
+  int64 mail_id = 1;
+}
+
+message S2C_MailDelete {
+  repeated int64 deleted_mail_ids = 1;
+  int32 red_count = 2;
+}
+
+// 2611：服务端主动下推（在线玩家收到新邮件时实时刷新大厅红点）
+message S2C_MailNotify {
+  int32 unread_count = 1;
+  int32 claimable_count = 2;
+  int32 red_count = 3;
+}

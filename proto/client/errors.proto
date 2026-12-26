@@ -25,6 +25,7 @@ enum ErrorCode {
   ERROR_TOKEN_EXPIRED = 110;       // 会话令牌无效或已过期，请重新登录。
   ERROR_ACCOUNT_BANNED = 111;      // 该账号已被封禁。
   ERROR_AUTH_RATE_LIMITED = 112;   // 登录失败次数过多，请稍后再试。
+  ERROR_WRONG_OLD_PASSWORD = 113;  // 原密码不正确。
 
   // 200~299：都市搞笑动物大乱斗 M1 核心玩法
   ERROR_STAMINA_NOT_ENOUGH = 200;  // 体力不足。
@@ -45,18 +46,26 @@ enum ErrorCode {
   ERROR_COUNTER_COST = 222;        // 付费次数所需的物品不足。
   ERROR_COUNTER_INACTIVE = 223;    // 当前不在活动期内。
 
-  // 230~239：单服排行榜与周期发奖
+  // 230~239：单服排行榜
   ERROR_RANK_NOT_FOUND = 230;      // 排行榜或指定期次不存在。
   ERROR_RANK_NOT_SETTLED = 231;    // 该期尚未结算，暂无获奖名单。
-  ERROR_RANK_REWARD_NOT_FOUND = 232; // 该期没有可领取的排名奖励。
-  ERROR_RANK_REWARD_CLAIMED = 233; // 该期排名奖励已领取。
-  ERROR_RANK_GOLD_OVERFLOW = 234;  // 金币将超出持有上限，请先消耗后再领取。
+  reserved 232, 233, 234;          // 原排行榜手动领奖错误码，现已统一迁移至邮件系统。
   ERROR_RANK_SETTLING = 235;       // 该期正在结算中，请稍后重试。
 
-  // 240~249：每日任务、每周任务与成长成就
+  // 240~249：主线、每日、每周任务与成长成就
   ERROR_QUEST_NOT_FOUND = 240;       // 任务或成就不存在或未启用。
   ERROR_QUEST_NOT_REACHED = 241;     // 任务进度尚未达标。
   ERROR_QUEST_ALREADY_CLAIMED = 242; // 当前周期或永久成就奖励已领取。
   ERROR_QUEST_NONE_CLAIMABLE = 243;  // 当前没有可一键领取的达标任务。
   ERROR_QUEST_ITEM_LIMIT = 244;      // 物品将超出持有上限，请先消耗后再领取。
+  ERROR_QUEST_LOCKED = 245;          // 前置主线任务尚未完成领取。
+
+  // 250~259：通用邮件系统
+  ERROR_MAIL_NOT_FOUND = 250;        // 邮件不存在。
+  ERROR_MAIL_EXPIRED = 251;          // 邮件已过期。
+  ERROR_MAIL_NO_ATTACHMENT = 252;    // 该邮件没有可领取的附件。
+  ERROR_MAIL_ALREADY_CLAIMED = 253;  // 该邮件附件已领取。
+  ERROR_MAIL_HAS_ATTACHMENT = 254;   // 邮件含未领附件，请先领取后再删除。
+  ERROR_MAIL_ITEM_LIMIT = 255;       // 物品将超出持有上限，请先消耗后再领取。
+  ERROR_MAIL_NONE_CLAIMABLE = 256;   // 当前没有可领取附件的邮件。
 }

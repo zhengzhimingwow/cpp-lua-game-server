@@ -13,6 +13,7 @@ local PlayerModule = {
     PVP = "pvp",
     RANK = "rank",
     QUEST = "quest",
+    MAIL = "mail",
 }
 
 ---@enum ItemReason
@@ -24,6 +25,7 @@ local ItemReason = {
     QUEST = 5,
     CRAFT = 6,
     RANK = 7,
+    MAIL = 8,
 }
 
 ---@enum ItemDirection
@@ -48,7 +50,10 @@ local RankScheduleType = { FIXED = 1, WEEKLY = 2 }
 local RankPeriodStatus = { ACTIVE = 1, SETTLING = 2, SETTLED = 3, UPCOMING = 4 }
 
 ---@enum QuestCategory
-local QuestCategory = { DAILY = 1, WEEKLY = 2, ACHIEVEMENT = 3 }
+local QuestCategory = { DAILY = 1, WEEKLY = 2, ACHIEVEMENT = 3, MAIN = 4 }
+
+---@enum MailType
+local MailType = { SYSTEM = 1, RANK_REWARD = 2 }
 
 return {
     PlayerModule = Enum.readonly("PlayerModule", PlayerModule),
@@ -61,4 +66,5 @@ return {
     RankScheduleType = Enum.readonly("RankScheduleType", RankScheduleType),
     RankPeriodStatus = Enum.readonly("RankPeriodStatus", RankPeriodStatus),
     QuestCategory = Enum.readonly("QuestCategory", QuestCategory),
+    MailType = Enum.readonly("MailType", MailType),
 }

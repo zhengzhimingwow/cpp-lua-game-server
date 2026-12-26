@@ -7,6 +7,7 @@ import public "client/auth.proto";
 import public "client/brawl.proto";
 import public "client/rank.proto";
 import public "client/quest.proto";
+import public "client/mail.proto";
 
 // WebSocket 二进制消息起始的 16 位大端消息号。MSG_C2S_HERO_LEVEL_UP 对应 C2S_HeroLevelUp。
 enum MessageId {
@@ -28,6 +29,8 @@ enum MessageId {
   MSG_C2S_LOGOUT = 2007;
   MSG_S2C_LOGOUT = 2008;
   MSG_S2C_KICKED = 2009;
+  MSG_C2S_CHANGE_PASSWORD = 2010;
+  MSG_S2C_CHANGE_PASSWORD = 2011;
 
   // 2101~2199：小象团团 · 街头乐斗 M1 核心玩法
   MSG_C2S_FIGHTER_INFO = 2101;
@@ -36,6 +39,8 @@ enum MessageId {
   MSG_S2C_PVE_CHALLENGE = 2104;
   MSG_C2S_CHOOSE_UPGRADE = 2105;
   MSG_S2C_CHOOSE_UPGRADE = 2106;
+  MSG_C2S_RENAME = 2107;
+  MSG_S2C_RENAME = 2108;
 
   // 2201~2299：异步 PvP、防守快照与战报复仇（M2）
   MSG_C2S_PVP_TARGET_LIST = 2201;
@@ -54,23 +59,32 @@ enum MessageId {
   MSG_C2S_BEHAVIOR_LIST = 2305;
   MSG_S2C_BEHAVIOR_LIST = 2306;
 
-  // 2401~2408：单服排行榜与周期发奖
+  // 2401~2404：单服排行榜（发奖走邮件系统）
   MSG_C2S_RANK_PERIODS = 2401;
   MSG_S2C_RANK_PERIODS = 2402;
   MSG_C2S_RANK_LIST = 2403;
   MSG_S2C_RANK_LIST = 2404;
-  MSG_C2S_RANK_REWARDS = 2405;
-  MSG_S2C_RANK_REWARDS = 2406;
-  MSG_C2S_CLAIM_RANK_REWARD = 2407;
-  MSG_S2C_CLAIM_RANK_REWARD = 2408;
 
-  // 2501~2506：每日任务、每周任务与成长成就
+  // 2501~2506：主线、每日、每周任务与成长成就
   MSG_C2S_QUEST_LIST = 2501;
   MSG_S2C_QUEST_LIST = 2502;
   MSG_C2S_CLAIM_QUEST = 2503;
   MSG_S2C_CLAIM_QUEST = 2504;
   MSG_C2S_CLAIM_ALL_QUESTS = 2505;
   MSG_S2C_CLAIM_ALL_QUESTS = 2506;
+
+  // 2601~2611：通用邮件系统（列表/已读/单领/一键领取/删除与新邮件推送）
+  MSG_C2S_MAIL_LIST = 2601;
+  MSG_S2C_MAIL_LIST = 2602;
+  MSG_C2S_MAIL_READ = 2603;
+  MSG_S2C_MAIL_READ = 2604;
+  MSG_C2S_MAIL_CLAIM = 2605;
+  MSG_S2C_MAIL_CLAIM = 2606;
+  MSG_C2S_MAIL_CLAIM_ALL = 2607;
+  MSG_S2C_MAIL_CLAIM_ALL = 2608;
+  MSG_C2S_MAIL_DELETE = 2609;
+  MSG_S2C_MAIL_DELETE = 2610;
+  MSG_S2C_MAIL_NOTIFY = 2611;
 }
 
 // request_id 是触发错误的原始消息号，不是流水号。

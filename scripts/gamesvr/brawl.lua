@@ -165,6 +165,36 @@ function M.fighter_info(sess)
     return "S2C_FighterInfo", { profile = M.build_profile(uid, cpp.now_sec()) }
 end
 
+-- C2S_Rename：校验并修改角色名（持久化至 d_user.name，并同步刷新防守快照与榜单显示）
+function M.rename(sess, req)
+    local uid = sess.user_id
+    if not uid then return cpp.ErrorCode.ERROR_NOT_LOGGED_IN end
+    if not PlayerFighter.row(uid) then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+
+    local raw = type(req.name) == "string" and req.name or ""
+    local name = raw:match("^%s*(.-)%s*$") or ""
+    if #name == 0 or #name > 64 or name:find("[%c]") then
+        return cpp.ErrorCode.ERROR_INVALID_NAME
+    end
+    local char_len = utf8.len(name)
+    if not char_len or char_len < 1 or char_len > 24 then
+        return cpp.ErrorCode.ERROR_INVALID_NAME
+    end
+
+    local now = cpp.now_sec()
+    local old_name = PlayerBase.get(uid, "name") or ""
+    if name ~= old_name then
+        local ok = PlayerBase.update(uid, { name = name })
+        if not ok then return cpp.ErrorCode.ERROR_PLAYER_BUSY end
+        Event.emit(EVENT.NAME_CHANGED, uid, old_name, name, now)
+        if cpp.log_audit then
+            cpp.log_audit(PlayerBase.get(uid, "server_id") or 1, uid, "rename",
+                string.format("old=%s new=%s", old_name, name))
+        end
+    end
+    return "S2C_Rename", { profile = M.build_profile(uid, now) }
+end
+
 -- 共享战斗经验、连升多级、体力回满与三选一盲盒生成（PVE / PvP 共用）
 function M.settle_battle_exp(uid, exp_gained, new_stamina, new_stamina_ts, now, rng, extra_fighter_changes, first_clear)
     local f = assert(PlayerFighter.row(uid))

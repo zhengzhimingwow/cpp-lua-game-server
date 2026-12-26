@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS `d_user` (
     `user_id`          BIGINT        NOT NULL COMMENT '全局唯一玩家ID (由 d_id_alloc 结合 server_id 生成)',
     `server_id`        INT           NOT NULL COMMENT '所属逻辑区服ID',
     `account`          VARCHAR(64)   NOT NULL COMMENT '账号标识',
-    `name`             VARCHAR(64)   NOT NULL COMMENT '角色名',
+    `name`             VARCHAR(64)   NOT NULL COMMENT '角色名', -- @save
     `species_id`       INT           NOT NULL DEFAULT 0 COMMENT '角色形象ID',
     `level`            INT           NOT NULL DEFAULT 0 COMMENT '等级', -- @save
     `exp`              BIGINT        NOT NULL DEFAULT 0 COMMENT '经验值', -- @save
@@ -195,7 +195,7 @@ CREATE TABLE IF NOT EXISTS `d_rank_pvp_win` (
     KEY `idx_board_period` (`server_id`, `board_id`, `period_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服乐斗周榜有效首胜记录';
 
--- 13. 单服排行榜结算奖单（前 100 名单条批量写入，已领仅改 claimed_at）
+-- 13. 单服排行榜结算获奖名单快照（前 100 名单条批量写入，奖励同步经 d_mail 邮件发放）
 CREATE TABLE IF NOT EXISTS `d_rank_reward` (
     `server_id`  INT    NOT NULL COMMENT '所属逻辑区服ID',
     `board_id`   INT    NOT NULL COMMENT '榜单ID',
@@ -205,12 +205,10 @@ CREATE TABLE IF NOT EXISTS `d_rank_reward` (
     `score`      BIGINT NOT NULL DEFAULT 0 COMMENT '结算分数',
     `reached_at` BIGINT NOT NULL DEFAULT 0 COMMENT '达成时间戳(秒)',
     `reach_seq`  BIGINT NOT NULL DEFAULT 0 COMMENT '达成顺序号',
-    `gold`       BIGINT NOT NULL DEFAULT 0 COMMENT '固定奖励金币数',
-    `claimed_at` BIGINT NOT NULL DEFAULT 0 COMMENT '领取时间戳(0=未领)',
+    `gold`       BIGINT NOT NULL DEFAULT 0 COMMENT '奖励金币数',
     PRIMARY KEY (`server_id`, `board_id`, `period_id`, `user_id`),
-    UNIQUE KEY `uk_board_period_rank` (`server_id`, `board_id`, `period_id`, `rank_no`),
-    KEY `idx_user_claim` (`user_id`, `claimed_at`, `server_id`, `board_id`, `period_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服排行榜结算奖单';
+    UNIQUE KEY `uk_board_period_rank` (`server_id`, `board_id`, `period_id`, `rank_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服排行榜结算获奖名单快照';
 
 -- 14. 玩家任务与成就领奖记录（按需建行，周期任务跨期覆盖，永久成就终身仅领一次）
 CREATE TABLE IF NOT EXISTS `d_user_quest` (
@@ -237,6 +235,25 @@ CREATE TABLE IF NOT EXISTS `d_account` (
     `updated_at`      BIGINT      NOT NULL DEFAULT 0 COMMENT '最后更新时间戳(秒)',
     PRIMARY KEY (`account`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='正式账号凭证与会话令牌表';
+
+-- 16. 玩家邮件表（排行榜发奖、系统补偿与离线兜底统一入口；按 user_id+source_key 幂等防重发）
+CREATE TABLE IF NOT EXISTS `d_mail` (
+    `mail_id`         BIGINT       NOT NULL COMMENT '全局唯一邮件ID(发号器 mail 业务段)',
+    `user_id`         BIGINT       NOT NULL COMMENT '收件玩家ID(分片键)',
+    `mail_type`       INT          NOT NULL DEFAULT 0 COMMENT '邮件类型: 1=系统 2=排行榜奖励',
+    `title`           VARCHAR(64)  NOT NULL COMMENT '邮件标题',
+    `content`         VARCHAR(512) NOT NULL COMMENT '邮件正文',
+    `attachments_csv` VARCHAR(256) NOT NULL COMMENT '附件列表 item_id:qty,item_id:qty(空串无附件)',
+    `source_key`      VARCHAR(96)  NOT NULL COMMENT '幂等来源键(无去重需求填 mail:<mail_id>)',
+    `is_read`         INT          NOT NULL DEFAULT 0 COMMENT '是否已读: 0=未读 1=已读',
+    `claimed_at`      BIGINT       NOT NULL DEFAULT 0 COMMENT '附件领取时间戳(0=未领)',
+    `created_at`      BIGINT       NOT NULL DEFAULT 0 COMMENT '发送时间戳(秒)',
+    `expire_at`       BIGINT       NOT NULL DEFAULT 0 COMMENT '过期时间戳(秒，默认30天)',
+    PRIMARY KEY (`mail_id`),
+    UNIQUE KEY `uk_user_source` (`user_id`, `source_key`),
+    KEY `idx_user_expire` (`user_id`, `expire_at`, `mail_id`),
+    KEY `idx_expire` (`expire_at`, `mail_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='玩家邮件表';
 
 -- ============================================================================
 -- 静态配置库表结构 (game_cfg_db)
@@ -426,17 +443,19 @@ CREATE TABLE IF NOT EXISTS `s_rank_reward_tier` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='单服排行榜奖励档位配置';
 
 CREATE TABLE IF NOT EXISTS `s_quest` (
-    `quest_id`   INT          NOT NULL COMMENT '任务/成就ID(1001~每日 2001~每周 3001~成就)',
-    `category`   INT          NOT NULL DEFAULT 0 COMMENT '分类: 1=每日任务 2=每周任务 3=成长成就',
-    `sort_order` INT          NOT NULL DEFAULT 0 COMMENT '同分类内排序权重',
-    `title`      VARCHAR(48)  NOT NULL COMMENT '任务标题',
-    `desc_text`  VARCHAR(128) NOT NULL COMMENT '任务描述文案',
-    `rule_id`    INT          NOT NULL DEFAULT 0 COMMENT '关联 s_behavior_rule.rule_id',
-    `target`     BIGINT       NOT NULL DEFAULT 0 COMMENT '领奖所需目标进度(>0)',
-    `reward_id`  INT          NOT NULL DEFAULT 0 COMMENT '关联 s_reward.reward_id',
-    `enabled`    INT          NOT NULL DEFAULT 0 COMMENT '1=启用 0=停用',
+    `quest_id`      INT          NOT NULL COMMENT '任务/成就ID(1001~每日 2001~每周 3001~成就 4001~主线)',
+    `category`      INT          NOT NULL DEFAULT 0 COMMENT '分类: 1=每日任务 2=每周任务 3=成长成就 4=主线任务',
+    `sort_order`    INT          NOT NULL DEFAULT 0 COMMENT '同分类内排序权重',
+    `prev_quest_id` INT          NOT NULL DEFAULT 0 COMMENT '前置任务ID(0=无前置，用于主线线性解锁)',
+    `title`         VARCHAR(48)  NOT NULL COMMENT '任务标题',
+    `desc_text`     VARCHAR(128) NOT NULL COMMENT '任务描述文案',
+    `rule_id`       INT          NOT NULL DEFAULT 0 COMMENT '关联 s_behavior_rule.rule_id',
+    `target`        BIGINT       NOT NULL DEFAULT 0 COMMENT '领奖所需目标进度(>0)',
+    `reward_id`     INT          NOT NULL DEFAULT 0 COMMENT '关联 s_reward.reward_id',
+    `jump_type`     VARCHAR(24)  NOT NULL COMMENT '快捷跳转目标(pve/pvp/arsenal/bag/upgrade/stats,空表示无)',
+    `enabled`       INT          NOT NULL DEFAULT 0 COMMENT '1=启用 0=停用',
     PRIMARY KEY (`quest_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='每日任务每周任务与成长成就配置表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='主线任务、每日任务、每周任务与成长成就配置表';
 
 USE `game_svr_db`;
 

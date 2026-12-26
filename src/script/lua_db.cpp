@@ -431,12 +431,12 @@ bool LuaEngine::PreloadUsers() {
             LOG_INFO("[DB] Loaded %zu rank pvp first-wins", win_count);
         }
 
-        // 3. d_rank_reward
+        // 3. d_rank_reward（历史已结算获奖名单快照）
         if (PushGlobalFunc("OnRankReward")) {
             lua_pop(L_, 2);
             constexpr game::db::SqlTemplate kRewardPage =
                 "SELECT `server_id`, `board_id`, `period_id`, `user_id`, `rank_no`, `score`, "
-                "`reached_at`, `reach_seq`, `gold`, `claimed_at` FROM `d_rank_reward` "
+                "`reached_at`, `reach_seq`, `gold` FROM `d_rank_reward` "
                 "WHERE (`server_id`, `board_id`, `period_id`, `rank_no`) > (?, ?, ?, ?) "
                 "ORDER BY `server_id`, `board_id`, `period_id`, `rank_no` LIMIT ?";
             int64_t r_sid = 0, r_bid = 0, r_pid = 0, r_rno = 0;
@@ -448,13 +448,13 @@ bool LuaEngine::PreloadUsers() {
                     return false;
                 }
                 for (const auto& r : page.data.rows) {
-                    if (r.size() != 10) return false;
-                    int64_t v[10]{};
-                    for (int i = 0; i < 10; ++i) {
+                    if (r.size() != 9) return false;
+                    int64_t v[9]{};
+                    for (int i = 0; i < 9; ++i) {
                         if (!parse_i64_col(r[i], v[i])) return false;
                     }
                     if (!PushGlobalFunc("OnRankReward")) break;
-                    lua_createtable(L_, 0, 10);
+                    lua_createtable(L_, 0, 9);
                     set_int("server_id", v[0]);
                     set_int("board_id", v[1]);
                     set_int("period_id", v[2]);
@@ -464,7 +464,6 @@ bool LuaEngine::PreloadUsers() {
                     set_int("reached_at", v[6]);
                     set_int("reach_seq", v[7]);
                     set_int("gold", v[8]);
-                    set_int("claimed_at", v[9]);
                     if (!ProtectedCall(1, 0, "OnRankReward")) return false;
                     r_sid = v[0]; r_bid = v[1]; r_pid = v[2]; r_rno = v[4];
                     ++reward_count;
@@ -1337,7 +1336,7 @@ int LuaEngine::L_DbPruneBattleHistory(lua_State* L) {
 
 namespace game::db {
 
-// 仅用于生成整期奖单（1..100 行）的单条多行 INSERT 参数化模板。
+// 仅用于生成整期获奖快照（1..100 行）的单条多行 INSERT 参数化模板。
 class RankSqlBuilder {
 public:
     static constexpr size_t kMaxBatchRows = 100;
@@ -1347,12 +1346,61 @@ public:
         std::string sql =
             "INSERT INTO `d_rank_reward` "
             "(`server_id`, `board_id`, `period_id`, `user_id`, `rank_no`, `score`, "
-            "`reached_at`, `reach_seq`, `gold`, `claimed_at`) VALUES ";
-        sql.reserve(sql.size() + row_count * 34);
+            "`reached_at`, `reach_seq`, `gold`) VALUES ";
+        sql.reserve(sql.size() + row_count * 31);
         for (size_t i = 0; i < row_count; ++i) {
             if (i > 0) sql.append(", ");
-            sql.append("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            sql.append("(?, ?, ?, ?, ?, ?, ?, ?, ?)");
         }
+        return SqlTemplate(std::move(sql));
+    }
+};
+
+// 通用邮件系统批量参数化模板（1..100 行批量投递 / 批量领奖 / 批量删除）。
+class MailSqlBuilder {
+public:
+    static constexpr size_t kMaxBatchRows = 100;
+
+    static std::optional<SqlTemplate> BatchInsert(size_t row_count) {
+        if (row_count == 0 || row_count > kMaxBatchRows) return std::nullopt;
+        std::string sql =
+            "INSERT IGNORE INTO `d_mail` "
+            "(`mail_id`, `user_id`, `mail_type`, `title`, `content`, `attachments_csv`, "
+            "`source_key`, `is_read`, `claimed_at`, `created_at`, `expire_at`) VALUES ";
+        sql.reserve(sql.size() + row_count * 37);
+        for (size_t i = 0; i < row_count; ++i) {
+            if (i > 0) sql.append(", ");
+            sql.append("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        }
+        return SqlTemplate(std::move(sql));
+    }
+
+    static std::optional<SqlTemplate> ClaimBatch(size_t id_count) {
+        if (id_count == 0 || id_count > kMaxBatchRows) return std::nullopt;
+        std::string sql =
+            "UPDATE `d_mail` SET `is_read` = 1, `claimed_at` = ? "
+            "WHERE `user_id` = ? AND `claimed_at` = 0 AND `attachments_csv` <> ? "
+            "AND `expire_at` > ? AND `mail_id` IN (";
+        sql.reserve(sql.size() + id_count * 3 + 2);
+        for (size_t i = 0; i < id_count; ++i) {
+            if (i > 0) sql.append(", ");
+            sql.push_back('?');
+        }
+        sql.push_back(')');
+        return SqlTemplate(std::move(sql));
+    }
+
+    static std::optional<SqlTemplate> DeleteBatch(size_t id_count) {
+        if (id_count == 0 || id_count > kMaxBatchRows) return std::nullopt;
+        std::string sql =
+            "DELETE FROM `d_mail` WHERE `user_id` = ? "
+            "AND (`attachments_csv` = ? OR `claimed_at` > 0) AND `mail_id` IN (";
+        sql.reserve(sql.size() + id_count * 3 + 2);
+        for (size_t i = 0; i < id_count; ++i) {
+            if (i > 0) sql.append(", ");
+            sql.push_back('?');
+        }
+        sql.push_back(')');
         return SqlTemplate(std::move(sql));
     }
 };
@@ -1581,12 +1629,12 @@ int LuaEngine::L_DbRankInsertRewards(lua_State* L) {
     if (!sql) return Reject(L, "invalid_argument");
 
     game::db::SqlParams params;
-    params.reserve(count * 10);
+    params.reserve(count * 9);
     for (lua_Unsigned i = 1; i <= count; ++i) {
         lua_rawgeti(L, 2, static_cast<lua_Integer>(i));
         if (!lua_istable(L, -1)) { lua_pop(L, 1); return Reject(L, "invalid_fields"); }
         int64_t sid = 0, bid = 0, pid = 0, uid = 0, rno = 0;
-        int64_t score = 0, rat = 0, rseq = 0, gold = 0, claimed = 0;
+        int64_t score = 0, rat = 0, rseq = 0, gold = 0;
         const bool ok = ReadTableInt(L, -1, "server_id", sid) &&
                         ReadTableInt(L, -1, "board_id", bid) &&
                         ReadTableInt(L, -1, "period_id", pid) &&
@@ -1595,11 +1643,10 @@ int LuaEngine::L_DbRankInsertRewards(lua_State* L) {
                         ReadTableInt(L, -1, "score", score) &&
                         ReadTableInt(L, -1, "reached_at", rat) &&
                         ReadTableInt(L, -1, "reach_seq", rseq) &&
-                        ReadTableInt(L, -1, "gold", gold) &&
-                        ReadTableInt(L, -1, "claimed_at", claimed);
+                        ReadTableInt(L, -1, "gold", gold);
         lua_pop(L, 1);
         if (!ok || sid <= 0 || bid <= 0 || pid <= 0 || uid <= 0 || rno <= 0 ||
-            rno > 100 || gold <= 0 || claimed < 0 || rat < 0 || rseq < 0) {
+            rno > 100 || gold <= 0 || rat < 0 || rseq < 0) {
             return Reject(L, "invalid_fields");
         }
         params.emplace_back(sid);
@@ -1611,7 +1658,6 @@ int LuaEngine::L_DbRankInsertRewards(lua_State* L) {
         params.emplace_back(rat);
         params.emplace_back(rseq);
         params.emplace_back(gold);
-        params.emplace_back(claimed);
     }
 
     lua_pushvalue(L, 3);
@@ -1647,7 +1693,7 @@ int LuaEngine::L_DbRankLoadPeriodRewards(lua_State* L) {
 
     constexpr game::db::SqlTemplate kLoadPeriod =
         "SELECT `server_id`, `board_id`, `period_id`, `user_id`, `rank_no`, `score`, "
-        "`reached_at`, `reach_seq`, `gold`, `claimed_at` FROM `d_rank_reward` "
+        "`reached_at`, `reach_seq`, `gold` FROM `d_rank_reward` "
         "WHERE `server_id` = ? AND `board_id` = ? AND `period_id` = ? ORDER BY `rank_no` ASC";
 
     lua_pushvalue(L, 4);
@@ -1671,13 +1717,13 @@ int LuaEngine::L_DbRankLoadPeriodRewards(lua_State* L) {
             lua_createtable(state, static_cast<int>(r.data.rows.size()), 0);
             for (size_t i = 0; i < r.data.rows.size(); ++i) {
                 const auto& cols = r.data.rows[i];
-                if (cols.size() != 10) { decoded = false; break; }
-                int64_t v[10]{};
-                for (int c = 0; c < 10; ++c) {
+                if (cols.size() != 9) { decoded = false; break; }
+                int64_t v[9]{};
+                for (int c = 0; c < 9; ++c) {
                     if (!ParseI64(cols[c], v[c])) { decoded = false; break; }
                 }
                 if (!decoded) break;
-                lua_createtable(state, 0, 10);
+                lua_createtable(state, 0, 9);
                 lua_pushinteger(state, v[0]); lua_setfield(state, -2, "server_id");
                 lua_pushinteger(state, v[1]); lua_setfield(state, -2, "board_id");
                 lua_pushinteger(state, v[2]); lua_setfield(state, -2, "period_id");
@@ -1687,7 +1733,6 @@ int LuaEngine::L_DbRankLoadPeriodRewards(lua_State* L) {
                 lua_pushinteger(state, v[6]); lua_setfield(state, -2, "reached_at");
                 lua_pushinteger(state, v[7]); lua_setfield(state, -2, "reach_seq");
                 lua_pushinteger(state, v[8]); lua_setfield(state, -2, "gold");
-                lua_pushinteger(state, v[9]); lua_setfield(state, -2, "claimed_at");
                 lua_rawseti(state, -2, static_cast<lua_Integer>(i + 1));
             }
             if (!decoded) {
@@ -1704,109 +1749,33 @@ int LuaEngine::L_DbRankLoadPeriodRewards(lua_State* L) {
     return FinishSubmit(L, ref, status);
 }
 
-int LuaEngine::L_DbRankEnsureGoldRow(lua_State* L) {
+// ============================================================================
+// 通用邮件系统 d_mail 异步读写接口
+// ============================================================================
+
+int LuaEngine::L_DbMailLoad(lua_State* L) {
     auto* engine = FromLua(L);
     if (!engine || !engine->db_) return Reject(L, "db_disabled");
-    if (lua_gettop(L) != 2 || !lua_isinteger(L, 1) || !lua_isfunction(L, 2)) {
+    if (lua_gettop(L) != 4 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) ||
+        !lua_isinteger(L, 3) || !lua_isfunction(L, 4)) {
         return Reject(L, "invalid_argument");
     }
     const auto uid = lua_tointeger(L, 1);
-    if (uid <= 0) return Reject(L, "invalid_argument");
-
-    // 幂等补建零数量金币行；已有行不修改余额与时间戳。
-    constexpr game::db::SqlTemplate kEnsureGold =
-        "INSERT INTO `d_user_item` (`user_id`, `item_id`, `quantity`, `updated_at`) "
-        "VALUES (?, 1, 0, ?) ON DUPLICATE KEY UPDATE `quantity` = `d_user_item`.`quantity`";
-
-    lua_pushvalue(L, 2);
-    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    const auto status = engine->db_->proxy.AsyncExecute(
-        uid, kEnsureGold, {uid, game::core::TimeUtil::NowSec()},
-        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
-            if (weak.expired()) return;
-            auto* state = engine->L_;
-            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
-            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
-            luaL_unref(state, LUA_REGISTRYINDEX, ref);
-            lua_pushboolean(state, r.ok);
-            if (r.ok) lua_pushinteger(state, r.affected_rows);
-            else lua_pushnil(state);
-            lua_pushinteger(state, r.error_code);
-            engine->ProtectedCall(3, 0, "db_rank_ensure_gold_row");
-        });
-    return FinishSubmit(L, ref, status);
-}
-
-int LuaEngine::L_DbRankClaimReward(lua_State* L) {
-    auto* engine = FromLua(L);
-    if (!engine || !engine->db_) return Reject(L, "db_disabled");
-    if (lua_gettop(L) != 7 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) ||
-        !lua_isinteger(L, 3) || !lua_isinteger(L, 4) || !lua_isinteger(L, 5) ||
-        !lua_isinteger(L, 6) || !lua_isfunction(L, 7)) {
-        return Reject(L, "invalid_argument");
-    }
-    const auto sid = lua_tointeger(L, 1);
-    const auto bid = lua_tointeger(L, 2);
-    const auto pid = lua_tointeger(L, 3);
-    const auto uid = lua_tointeger(L, 4);
-    const auto now_sec = lua_tointeger(L, 5);
-    const auto max_gold = lua_tointeger(L, 6);
-    if (sid <= 0 || bid <= 0 || pid <= 0 || uid <= 0 || now_sec <= 0 || max_gold <= 0) {
+    const auto limit = lua_tointeger(L, 2);
+    const auto now_sec = lua_tointeger(L, 3);
+    if (uid <= 0 || limit <= 0 || limit > 100 || now_sec < 0) {
         return Reject(L, "invalid_argument");
     }
 
-    // 单条自动提交多表 JOIN UPDATE：原子加金币并标记奖单已领，同时防余额溢出。
-    constexpr game::db::SqlTemplate kClaimSql =
-        "UPDATE `d_user_item` AS `w` "
-        "JOIN `d_rank_reward` AS `r` ON `r`.`user_id` = `w`.`user_id` "
-        "SET `w`.`quantity` = `w`.`quantity` + `r`.`gold`, `w`.`updated_at` = ?, `r`.`claimed_at` = ? "
-        "WHERE `r`.`server_id` = ? AND `r`.`board_id` = ? AND `r`.`period_id` = ? "
-        "AND `r`.`user_id` = ? AND `r`.`claimed_at` = 0 "
-        "AND `w`.`item_id` = 1 AND `r`.`gold` > 0 AND `w`.`quantity` <= ? - `r`.`gold`";
+    constexpr game::db::SqlTemplate kLoadMails =
+        "SELECT `mail_id`, `user_id`, `mail_type`, `title`, `content`, `attachments_csv`, "
+        "`source_key`, `is_read`, `claimed_at`, `created_at`, `expire_at` FROM `d_mail` "
+        "WHERE `user_id` = ? AND `expire_at` > ? ORDER BY `created_at` DESC, `mail_id` DESC LIMIT ?";
 
-    lua_pushvalue(L, 7);
-    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    const auto status = engine->db_->proxy.AsyncExecute(
-        uid, kClaimSql, {now_sec, now_sec, sid, bid, pid, uid, max_gold},
-        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
-            if (weak.expired()) return;
-            auto* state = engine->L_;
-            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
-            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
-            luaL_unref(state, LUA_REGISTRYINDEX, ref);
-            lua_pushboolean(state, r.ok);
-            if (r.ok) lua_pushinteger(state, r.affected_rows);
-            else lua_pushnil(state);
-            lua_pushinteger(state, r.error_code);
-            engine->ProtectedCall(3, 0, "db_rank_claim_reward");
-        });
-    return FinishSubmit(L, ref, status);
-}
-
-int LuaEngine::L_DbRankVerifyClaim(lua_State* L) {
-    auto* engine = FromLua(L);
-    if (!engine || !engine->db_) return Reject(L, "db_disabled");
-    if (lua_gettop(L) != 5 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) ||
-        !lua_isinteger(L, 3) || !lua_isinteger(L, 4) || !lua_isfunction(L, 5)) {
-        return Reject(L, "invalid_argument");
-    }
-    const auto sid = lua_tointeger(L, 1);
-    const auto bid = lua_tointeger(L, 2);
-    const auto pid = lua_tointeger(L, 3);
-    const auto uid = lua_tointeger(L, 4);
-    if (sid <= 0 || bid <= 0 || pid <= 0 || uid <= 0) return Reject(L, "invalid_argument");
-
-    constexpr game::db::SqlTemplate kVerifySql =
-        "SELECT `r`.`rank_no`, `r`.`score`, `r`.`reached_at`, `r`.`reach_seq`, `r`.`gold`, "
-        "`r`.`claimed_at`, COALESCE(`w`.`quantity`, 0) "
-        "FROM `d_rank_reward` AS `r` "
-        "LEFT JOIN `d_user_item` AS `w` ON `w`.`user_id` = `r`.`user_id` AND `w`.`item_id` = 1 "
-        "WHERE `r`.`server_id` = ? AND `r`.`board_id` = ? AND `r`.`period_id` = ? AND `r`.`user_id` = ?";
-
-    lua_pushvalue(L, 5);
+    lua_pushvalue(L, 4);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
     const auto status = engine->db_->proxy.AsyncQuery(
-        uid, kVerifySql, {sid, bid, pid, uid},
+        uid, kLoadMails, {uid, now_sec, limit},
         [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
             if (weak.expired()) return;
             auto* state = engine->L_;
@@ -1817,40 +1786,274 @@ int LuaEngine::L_DbRankVerifyClaim(lua_State* L) {
                 lua_pushboolean(state, false);
                 lua_pushnil(state);
                 lua_pushinteger(state, r.error_code);
-                engine->ProtectedCall(3, 0, "db_rank_verify_claim");
+                engine->ProtectedCall(3, 0, "db_mail_load");
                 return;
             }
-            if (r.data.rows.empty()) {
-                lua_pushboolean(state, true);
-                lua_pushnil(state);
-                lua_pushinteger(state, 0);
-                engine->ProtectedCall(3, 0, "db_rank_verify_claim");
-                return;
-            }
-            const auto& cols = r.data.rows[0];
-            int64_t v[7]{};
-            bool decoded = cols.size() == 7;
-            for (int c = 0; decoded && c < 7; ++c) {
-                if (!ParseI64(cols[c], v[c])) decoded = false;
+            bool decoded = true;
+            lua_createtable(state, static_cast<int>(r.data.rows.size()), 0);
+            for (size_t i = 0; i < r.data.rows.size(); ++i) {
+                const auto& c = r.data.rows[i];
+                if (c.size() != 11) { decoded = false; break; }
+                int64_t mid = 0, r_uid = 0, mtype = 0, is_read = 0, claimed = 0, created = 0, expire = 0;
+                if (!ParseI64(c[0], mid) || !ParseI64(c[1], r_uid) || !ParseI64(c[2], mtype) ||
+                    !ParseI64(c[7], is_read) || !ParseI64(c[8], claimed) ||
+                    !ParseI64(c[9], created) || !ParseI64(c[10], expire)) {
+                    decoded = false; break;
+                }
+                lua_createtable(state, 0, 11);
+                auto si = [&](const char* k, int64_t v) { lua_pushinteger(state, v); lua_setfield(state, -2, k); };
+                auto ss = [&](const char* k, const std::string& v) {
+                    lua_pushlstring(state, v.data(), v.size()); lua_setfield(state, -2, k);
+                };
+                si("mail_id", mid);
+                si("user_id", r_uid);
+                si("mail_type", mtype);
+                ss("title", c[3]);
+                ss("content", c[4]);
+                ss("attachments_csv", c[5]);
+                ss("source_key", c[6]);
+                si("is_read", is_read);
+                si("claimed_at", claimed);
+                si("created_at", created);
+                si("expire_at", expire);
+                lua_rawseti(state, -2, static_cast<lua_Integer>(i + 1));
             }
             if (!decoded) {
+                lua_pop(state, 1);
                 lua_pushboolean(state, false);
                 lua_pushnil(state);
-                lua_pushinteger(state, 0);
-                engine->ProtectedCall(3, 0, "db_rank_verify_claim");
-                return;
+            } else {
+                lua_pushboolean(state, true);
+                lua_insert(state, -2);
             }
-            lua_pushboolean(state, true);
-            lua_createtable(state, 0, 7);
-            lua_pushinteger(state, v[0]); lua_setfield(state, -2, "rank_no");
-            lua_pushinteger(state, v[1]); lua_setfield(state, -2, "score");
-            lua_pushinteger(state, v[2]); lua_setfield(state, -2, "reached_at");
-            lua_pushinteger(state, v[3]); lua_setfield(state, -2, "reach_seq");
-            lua_pushinteger(state, v[4]); lua_setfield(state, -2, "gold");
-            lua_pushinteger(state, v[5]); lua_setfield(state, -2, "claimed_at");
-            lua_pushinteger(state, v[6]); lua_setfield(state, -2, "gold_balance");
-            lua_pushinteger(state, 0);
-            engine->ProtectedCall(3, 0, "db_rank_verify_claim");
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_mail_load");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbMailInsertBatch(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 3 || !lua_isinteger(L, 1) || !lua_istable(L, 2) || !lua_isfunction(L, 3)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto shard = lua_tointeger(L, 1);
+    const auto count = lua_rawlen(L, 2);
+    if (shard < 0 || count == 0 || count > game::db::MailSqlBuilder::kMaxBatchRows) {
+        return Reject(L, "invalid_argument");
+    }
+    auto sql = game::db::MailSqlBuilder::BatchInsert(count);
+    if (!sql) return Reject(L, "invalid_argument");
+
+    game::db::SqlParams params;
+    params.reserve(count * 11);
+    for (lua_Unsigned i = 1; i <= count; ++i) {
+        lua_rawgeti(L, 2, static_cast<lua_Integer>(i));
+        if (!lua_istable(L, -1)) { lua_pop(L, 1); return Reject(L, "invalid_fields"); }
+        int64_t mid = 0, uid = 0, mtype = 0, is_read = 0, claimed = 0, created = 0, expire = 0;
+        std::string title, content, att_csv, src_key;
+        const bool ok = ReadTableInt(L, -1, "mail_id", mid) &&
+                        ReadTableInt(L, -1, "user_id", uid) &&
+                        ReadTableInt(L, -1, "mail_type", mtype) &&
+                        ReadTableStr(L, -1, "title", title, 64) &&
+                        ReadTableStr(L, -1, "content", content, 512) &&
+                        ReadTableStr(L, -1, "attachments_csv", att_csv, 256) &&
+                        ReadTableStr(L, -1, "source_key", src_key, 96) &&
+                        ReadTableInt(L, -1, "is_read", is_read) &&
+                        ReadTableInt(L, -1, "claimed_at", claimed) &&
+                        ReadTableInt(L, -1, "created_at", created) &&
+                        ReadTableInt(L, -1, "expire_at", expire);
+        lua_pop(L, 1);
+        if (!ok || mid <= 0 || uid <= 0 || mtype <= 0 || title.empty() || src_key.empty() ||
+            (is_read != 0 && is_read != 1) || claimed < 0 || created <= 0 || expire <= created) {
+            return Reject(L, "invalid_fields");
+        }
+        params.emplace_back(mid);
+        params.emplace_back(uid);
+        params.emplace_back(mtype);
+        params.emplace_back(std::move(title));
+        params.emplace_back(std::move(content));
+        params.emplace_back(std::move(att_csv));
+        params.emplace_back(std::move(src_key));
+        params.emplace_back(is_read);
+        params.emplace_back(claimed);
+        params.emplace_back(created);
+        params.emplace_back(expire);
+    }
+
+    lua_pushvalue(L, 3);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        shard, std::move(*sql), std::move(params),
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_mail_insert_batch");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbMailMarkRead(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 3 || !lua_isinteger(L, 1) || !lua_isinteger(L, 2) || !lua_isfunction(L, 3)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto uid = lua_tointeger(L, 1);
+    const auto mid = lua_tointeger(L, 2);
+    if (uid <= 0 || mid <= 0) return Reject(L, "invalid_argument");
+
+    constexpr game::db::SqlTemplate kMarkRead =
+        "UPDATE `d_mail` SET `is_read` = 1 WHERE `mail_id` = ? AND `user_id` = ? AND `is_read` = 0";
+
+    lua_pushvalue(L, 3);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        uid, kMarkRead, {mid, uid},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_mail_mark_read");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbMailClaim(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 4 || !lua_isinteger(L, 1) || !lua_istable(L, 2) ||
+        !lua_isinteger(L, 3) || !lua_isfunction(L, 4)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto uid = lua_tointeger(L, 1);
+    const auto count = lua_rawlen(L, 2);
+    const auto now_sec = lua_tointeger(L, 3);
+    if (uid <= 0 || count == 0 || count > game::db::MailSqlBuilder::kMaxBatchRows || now_sec <= 0) {
+        return Reject(L, "invalid_argument");
+    }
+    auto sql = game::db::MailSqlBuilder::ClaimBatch(count);
+    if (!sql) return Reject(L, "invalid_argument");
+
+    game::db::SqlParams params;
+    params.reserve(4 + count);
+    params.emplace_back(now_sec);
+    params.emplace_back(uid);
+    params.emplace_back(std::string_view(""));
+    params.emplace_back(now_sec);
+    for (lua_Unsigned i = 1; i <= count; ++i) {
+        lua_rawgeti(L, 2, static_cast<lua_Integer>(i));
+        if (!lua_isinteger(L, -1)) { lua_pop(L, 1); return Reject(L, "invalid_argument"); }
+        const auto mid = lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        if (mid <= 0) return Reject(L, "invalid_argument");
+        params.emplace_back(mid);
+    }
+
+    lua_pushvalue(L, 4);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        uid, std::move(*sql), std::move(params),
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_mail_claim");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbMailDelete(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 3 || !lua_isinteger(L, 1) || !lua_istable(L, 2) || !lua_isfunction(L, 3)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto uid = lua_tointeger(L, 1);
+    const auto count = lua_rawlen(L, 2);
+    if (uid <= 0 || count == 0 || count > game::db::MailSqlBuilder::kMaxBatchRows) {
+        return Reject(L, "invalid_argument");
+    }
+    auto sql = game::db::MailSqlBuilder::DeleteBatch(count);
+    if (!sql) return Reject(L, "invalid_argument");
+
+    game::db::SqlParams params;
+    params.reserve(2 + count);
+    params.emplace_back(uid);
+    params.emplace_back(std::string_view(""));
+    for (lua_Unsigned i = 1; i <= count; ++i) {
+        lua_rawgeti(L, 2, static_cast<lua_Integer>(i));
+        if (!lua_isinteger(L, -1)) { lua_pop(L, 1); return Reject(L, "invalid_argument"); }
+        const auto mid = lua_tointeger(L, -1);
+        lua_pop(L, 1);
+        if (mid <= 0) return Reject(L, "invalid_argument");
+        params.emplace_back(mid);
+    }
+
+    lua_pushvalue(L, 3);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        uid, std::move(*sql), std::move(params),
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            if (r.ok) lua_pushinteger(state, r.affected_rows);
+            else lua_pushnil(state);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_mail_delete");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbMailPrune(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 2 || !lua_isinteger(L, 1) || !lua_isfunction(L, 2)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto now_sec = lua_tointeger(L, 1);
+    if (now_sec < 0) return Reject(L, "invalid_argument");
+    constexpr game::db::SqlTemplate kPrune =
+        "DELETE FROM `d_mail` WHERE `expire_at` <= ? ORDER BY `expire_at`, `mail_id` LIMIT ?";
+    constexpr int64_t kBatch = 500;
+    lua_pushvalue(L, 2);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(
+        0, kPrune, {now_sec, kBatch},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            lua_pushinteger(state, r.ok ? r.affected_rows : r.error_code);
+            lua_pushboolean(state, r.ok && r.affected_rows == kBatch);
+            engine->ProtectedCall(3, 0, "db_mail_prune");
         });
     return FinishSubmit(L, ref, status);
 }
@@ -2057,6 +2260,47 @@ int LuaEngine::L_DbAuthUpdateToken(lua_State* L) {
             lua_pushinteger(state, r.ok ? static_cast<lua_Integer>(r.affected_rows) : 0);
             lua_pushinteger(state, r.error_code);
             engine->ProtectedCall(3, 0, "db_auth_update_token");
+        });
+    return FinishSubmit(L, ref, status);
+}
+
+int LuaEngine::L_DbAuthUpdatePassword(lua_State* L) {
+    auto* engine = FromLua(L);
+    if (!engine || !engine->db_) return Reject(L, "db_disabled");
+    if (lua_gettop(L) != 6 || lua_type(L, 1) != LUA_TSTRING || lua_type(L, 2) != LUA_TSTRING ||
+        lua_type(L, 3) != LUA_TSTRING || lua_type(L, 4) != LUA_TSTRING ||
+        !lua_isinteger(L, 5) || !lua_isfunction(L, 6)) {
+        return Reject(L, "invalid_argument");
+    }
+    const auto account = ReadString(L, 1);
+    const auto salt = ReadString(L, 2);
+    const auto hash = ReadString(L, 3);
+    const auto token_hash = ReadString(L, 4);
+    const int64_t expire = lua_tointeger(L, 5);
+    if (account.empty() || account.size() > 64 || salt.size() != 32 || hash.size() != 64 ||
+        token_hash.size() > 64 || expire < 0) {
+        return Reject(L, "invalid_argument");
+    }
+    const int64_t now = game::core::TimeUtil::NowSec();
+    const int64_t shard = game::core::crypto::AccountShardKey(account);
+    lua_pushvalue(L, 6);
+    const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    const auto status = engine->db_->proxy.AsyncExecute(shard,
+        "UPDATE `d_account` SET `password_salt` = ?, `password_hash` = ?, "
+        "`token_hash` = ?, `token_expire_at` = ?, `updated_at` = ? "
+        "WHERE `account` = ?",
+        {game::db::SqlParam(salt), game::db::SqlParam(hash), game::db::SqlParam(token_hash),
+         expire, now, game::db::SqlParam(account)},
+        [weak = std::weak_ptr(engine->db_), engine, ref](game::db::DBResult r) {
+            if (weak.expired()) return;
+            auto* state = engine->L_;
+            lua_pushcfunction(state, &LuaEngine::TracebackHandler);
+            lua_rawgeti(state, LUA_REGISTRYINDEX, ref);
+            luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            lua_pushboolean(state, r.ok);
+            lua_pushinteger(state, r.ok ? static_cast<lua_Integer>(r.affected_rows) : 0);
+            lua_pushinteger(state, r.error_code);
+            engine->ProtectedCall(3, 0, "db_auth_update_password");
         });
     return FinishSubmit(L, ref, status);
 }

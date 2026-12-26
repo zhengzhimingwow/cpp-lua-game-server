@@ -16,9 +16,15 @@ for port in 19306 19901 19080; do
 done
 install -d -m 0755 "$app" "$app/bin" "$app/web"
 install -m 0644 deploy/ecs/compose.yaml deploy/ecs/nginx.conf "$app/"
-install -m 0644 tools/web_client/*.js tools/web_client/index.html tools/web_client/*.css "$app/web/"
-install -d -m 0755 "$app/web/tuantuan"
-install -m 0644 tools/web_client/tuantuan/*.{js,html,css,png,webp,glb} "$app/web/tuantuan/"
+install -m 0644 client/index.html "$app/web/"
+install -d -m 0755 "$app/web/styles" "$app/web/js" "$app/web/js/net" "$app/web/js/data" "$app/web/js/ui" "$app/web/battle2d" "$app/web/battle2d/assets"
+install -m 0644 client/styles/*.css "$app/web/styles/"
+install -m 0644 client/js/*.js "$app/web/js/"
+install -m 0644 client/js/net/*.js "$app/web/js/net/"
+install -m 0644 client/js/data/*.js "$app/web/js/data/"
+install -m 0644 client/js/ui/*.js "$app/web/js/ui/"
+install -m 0644 client/battle2d/*.{js,html,css} "$app/web/battle2d/"
+install -m 0644 client/battle2d/assets/*.{webp,json} "$app/web/battle2d/assets/"
 install -d -m 0700 "$conf"
 install -d -m 0755 "$conf/init"
 umask 077

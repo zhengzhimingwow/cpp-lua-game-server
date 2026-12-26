@@ -45,6 +45,7 @@ public:
 private:
     friend class SnapshotPlan;
     friend class RankSqlBuilder;
+    friend class MailSqlBuilder;
     // 生成的模板随异步请求持有，不能引用主线程的临时字符串。
     explicit SqlTemplate(std::string&& owned) : text_(std::move(owned)) {}
     std::variant<std::string_view, std::string> text_;
